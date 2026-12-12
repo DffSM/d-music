@@ -1,6 +1,6 @@
 # D-Music
 
-Lightweight desktop client for YouTube Music built with **Tauri v2** and **Rust** by **DSM**.
+A custom YouTube Music desktop client built with **Rust** and **Tauri v2** by **DSM**, enhanced with built-in interface customizations and utility plugins.
 
 ## Features
 - Floating Glass Player Bar & Dynamic Album Themes
