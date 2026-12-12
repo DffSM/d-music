@@ -18,7 +18,10 @@ fn ensure_default_plugins(plugins_dir: &PathBuf) {
     let adblocker = plugins_dir.join("AdBlocker-Pro.js");
     let _ = fs::write(
         &adblocker,
-        r#"(function() {
+        r##"(function() {
+    if (window.__dmusicDomAdblockLoaded) return;
+    window.__dmusicDomAdblockLoaded = true;
+
     function isAdblockOn() {
         if (typeof window.__ytmIsPluginEnabled === 'function') {
             return window.__ytmIsPluginEnabled('AdBlocker-Pro.js');
@@ -34,21 +37,33 @@ fn ensure_default_plugins(plugins_dir: &PathBuf) {
         } catch (_) {}
         return true;
     }
+
+    const style = document.createElement('style');
+    style.textContent = `
+        ytmusic-mealbar-promo-renderer,
+        ytmusic-statement-banner-renderer,
+        #player-ads,
+        .ytp-ad-module,
+        .ytp-ad-overlay-container {
+            display: none !important;
+        }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+
     setInterval(() => {
         if (!isAdblockOn()) return;
         document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button')?.click();
         document.querySelector('.ytp-ad-overlay-close-button')?.click();
         const video = document.querySelector('video');
         const adShowing = document.querySelector('.ad-showing');
-        if (video && adShowing) {
+        if (video && adShowing && isFinite(video.duration) && video.duration > 0) {
             video.muted = true;
-            video.playbackRate = 16;
-        } else if (video && video.playbackRate > 2) {
-            video.playbackRate = 1;
+            video.currentTime = video.duration;
+        } else if (video && video.muted && !adShowing) {
             video.muted = false;
         }
-    }, 300);
-})();"#,
+    }, 200);
+})();"##,
     );
 
     let played_hist = plugins_dir.join("Played-History.js");
@@ -98,7 +113,7 @@ fn ensure_default_plugins(plugins_dir: &PathBuf) {
             }
         }
         const video = document.querySelector('video');
-        if (video && video.paused && !userPaused && video.currentTime > 0 && !video.ended) {
+        if (video && video.paused && !userPaused && !video.seeking && video.readyState >= 3 && video.currentTime > 0 && !video.ended) {
             video.play().catch(() => {});
         }
     }, 1000);
@@ -248,6 +263,7 @@ struct LrcLibItem {
     synced_lyrics: Option<String>,
     #[serde(rename = "plainLyrics")]
     plain_lyrics: Option<String>,
+    duration: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -255,40 +271,132 @@ struct LyricsOvhResp {
     lyrics: Option<String>,
 }
 
-fn pick_best_lrc(items: Vec<LrcLibItem>) -> Option<String> {
-    let mut plain_fallback: Option<String> = None;
-    for item in items {
-        if let Some(synced) = item.synced_lyrics {
-            if !synced.trim().is_empty() {
-                return Some(synced);
-            }
-        }
-        if plain_fallback.is_none() {
-            if let Some(plain) = item.plain_lyrics {
-                if !plain.trim().is_empty() {
-                    plain_fallback = Some(plain);
+#[derive(Serialize, Clone)]
+struct LyricSource {
+    id: String,
+    label: String,
+    lyrics: String,
+    synced: bool,
+}
+
+fn has_lrc_timestamps(text: &str) -> bool {
+    text.lines().any(|line| {
+        let t = line.trim();
+        t.starts_with('[') && t.contains(':') && t.contains(']')
+    })
+}
+
+fn query_lrclib_items(url: &str) -> Vec<LrcLibItem> {
+    let Ok(resp) = ureq::get(url).set("User-Agent", "D-Music/1.0.0").call() else {
+        return Vec::new();
+    };
+    resp.into_json::<Vec<LrcLibItem>>().unwrap_or_default()
+}
+
+fn collect_lrclib_sources(
+    artist: &str,
+    track: &str,
+    duration: Option<f64>,
+) -> (Vec<LyricSource>, Option<f64>) {
+    let mut items = Vec::new();
+
+    if let Some(dur) = duration {
+        if dur > 0.0 {
+            let exact_url = format!(
+                "https://lrclib.net/api/get?artist_name={}&track_name={}&duration={}",
+                url_encode(artist),
+                url_encode(track),
+                dur.round() as i64
+            );
+            if let Ok(resp) = ureq::get(&exact_url).set("User-Agent", "D-Music/1.0.0").call() {
+                if let Ok(item) = resp.into_json::<LrcLibItem>() {
+                    items.push(item);
                 }
             }
         }
     }
-    plain_fallback
-}
 
-fn query_lrclib_search(url: &str) -> Option<String> {
-    let resp = ureq::get(url).set("User-Agent", "D-Music/1.0.0").call().ok()?;
-    let items = resp.into_json::<Vec<LrcLibItem>>().ok()?;
-    pick_best_lrc(items)
-}
-
-fn query_lrclib_exact(artist: &str, track: &str) -> Option<String> {
-    let url = format!(
-        "https://lrclib.net/api/get?artist_name={}&track_name={}",
-        url_encode(artist),
-        url_encode(track)
+    let strict_url = format!(
+        "https://lrclib.net/api/search?track_name={}&artist_name={}",
+        url_encode(track),
+        url_encode(artist)
     );
-    let resp = ureq::get(&url).set("User-Agent", "D-Music/1.0.0").call().ok()?;
-    let item = resp.into_json::<LrcLibItem>().ok()?;
-    pick_best_lrc(vec![item])
+    items.extend(query_lrclib_items(&strict_url));
+
+    if items.is_empty() {
+        let broad_url = format!(
+            "https://lrclib.net/api/search?q={}",
+            url_encode(&format!("{} {}", track, artist))
+        );
+        items.extend(query_lrclib_items(&broad_url));
+    }
+
+    if let Some(target) = duration {
+        if target > 0.0 {
+            items.sort_by(|a, b| {
+                let da = a.duration.map(|d| (d - target).abs()).unwrap_or(9999.0);
+                let db = b.duration.map(|d| (d - target).abs()).unwrap_or(9999.0);
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
+    }
+
+    let mut sources: Vec<LyricSource> = Vec::new();
+    let mut best_duration_diff: Option<f64> = None;
+    let mut plain_candidate: Option<String> = None;
+
+    for item in items {
+        if let Some(synced) = item.synced_lyrics {
+            let cleaned = synced.trim().to_string();
+            if !cleaned.is_empty() && !sources.iter().any(|s| s.lyrics == cleaned) {
+                if best_duration_diff.is_none() {
+                    if let (Some(target), Some(item_dur)) = (duration, item.duration) {
+                        if target > 0.0 && item_dur > 0.0 {
+                            best_duration_diff = Some((item_dur - target).abs());
+                        }
+                    }
+                }
+                let idx = sources.len();
+                sources.push(LyricSource {
+                    id: if idx == 0 {
+                        "lrclib".to_string()
+                    } else {
+                        format!("lrclib-{}", idx + 1)
+                    },
+                    label: if idx == 0 {
+                        "LRCLIB".to_string()
+                    } else {
+                        format!("LRCLIB {}", idx + 1)
+                    },
+                    lyrics: cleaned,
+                    synced: true,
+                });
+                if sources.len() >= 2 {
+                    break;
+                }
+            }
+        } else if plain_candidate.is_none() {
+            if let Some(plain) = item.plain_lyrics {
+                let cleaned = plain.trim().to_string();
+                if !cleaned.is_empty() {
+                    plain_candidate = Some(cleaned);
+                }
+            }
+        }
+    }
+
+    if sources.is_empty() {
+        if let Some(plain) = plain_candidate {
+            sources.push(LyricSource {
+                id: "lrclib-plain".to_string(),
+                label: "LRCLIB (Text)".to_string(),
+                lyrics: plain,
+                synced: false,
+            });
+        }
+    }
+
+    (sources, best_duration_diff)
 }
 
 fn query_netease_lrc(artist: &str, track: &str) -> Option<String> {
@@ -347,53 +455,73 @@ fn query_lyrics_ovh(artist: &str, track: &str) -> Option<String> {
     data.lyrics.filter(|s| !s.trim().is_empty())
 }
 
-fn resolve_lyrics_multi_source(artist: &str, track: &str) -> Option<String> {
+fn resolve_lyrics_with_sources(
+    artist: &str,
+    track: &str,
+    duration: Option<f64>,
+) -> (Option<String>, Vec<LyricSource>) {
     println!(
-        "[D-Music Lyrics] Searching: track='{}' | artist='{}'",
-        track, artist
+        "[D-Music Lyrics] Searching: track='{}' | artist='{}' | duration={:?}",
+        track, artist, duration
     );
 
-    if let Some(res) = query_lrclib_exact(artist, track) {
-        println!("[D-Music Lyrics] Found on LRCLIB (exact)");
-        return Some(res);
-    }
-    if let Some(res) = query_lrclib_exact(track, artist) {
-        println!("[D-Music Lyrics] Found on LRCLIB (swapped)");
-        return Some(res);
-    }
-    let strict_url = format!(
-        "https://lrclib.net/api/search?track_name={}&artist_name={}",
-        url_encode(track),
-        url_encode(artist)
-    );
-    if let Some(res) = query_lrclib_search(&strict_url) {
-        println!("[D-Music Lyrics] Found on LRCLIB (search)");
-        return Some(res);
-    }
-    let broad_url = format!(
-        "https://lrclib.net/api/search?q={}",
-        url_encode(&format!("{} {}", track, artist))
-    );
-    if let Some(res) = query_lrclib_search(&broad_url) {
-        println!("[D-Music Lyrics] Found on LRCLIB (broad)");
-        return Some(res);
-    }
-    if let Some(res) = query_netease_lrc(artist, track) {
-        println!("[D-Music Lyrics] Found on NetEase Cloud Music (LRC)");
-        return Some(res);
-    }
-    if let Some(res) = query_lyrics_ovh(artist, track).or_else(|| query_lyrics_ovh(track, artist)) {
-        println!("[D-Music Lyrics] Found on Lyrics.ovh");
-        return Some(res);
+    let (mut lrclib_sources, lrclib_dur_diff) = collect_lrclib_sources(artist, track, duration);
+    let netease_source = query_netease_lrc(artist, track).map(|lrc| {
+        let synced = has_lrc_timestamps(&lrc);
+        LyricSource {
+            id: "netease".to_string(),
+            label: "NetEase".to_string(),
+            lyrics: lrc,
+            synced,
+        }
+    });
+
+    let mut all_sources: Vec<LyricSource> = Vec::new();
+    let lrclib_is_synced = lrclib_sources.first().map(|s| s.synced).unwrap_or(false);
+    let lrclib_mismatch = lrclib_dur_diff.map(|diff| diff > 8.0).unwrap_or(false);
+
+    if lrclib_mismatch && netease_source.as_ref().map(|s| s.synced).unwrap_or(false) {
+        if let Some(ne) = netease_source {
+            all_sources.push(ne);
+        }
+        all_sources.append(&mut lrclib_sources);
+    } else if lrclib_is_synced {
+        all_sources.append(&mut lrclib_sources);
+        if let Some(ne) = netease_source {
+            all_sources.push(ne);
+        }
+    } else {
+        if let Some(ne) = netease_source {
+            all_sources.push(ne);
+        }
+        all_sources.append(&mut lrclib_sources);
     }
 
-    println!("[D-Music Lyrics] Not found on any source.");
-    None
+    if all_sources.is_empty() {
+        if let Some(ovh) =
+            query_lyrics_ovh(artist, track).or_else(|| query_lyrics_ovh(track, artist))
+        {
+            all_sources.push(LyricSource {
+                id: "lyrics-ovh".to_string(),
+                label: "Lyrics.ovh".to_string(),
+                lyrics: ovh,
+                synced: false,
+            });
+        }
+    }
+
+    let primary = all_sources.first().map(|s| s.lyrics.clone());
+    println!(
+        "[D-Music Lyrics] Resolved {} source(s), primary={:?}",
+        all_sources.len(),
+        all_sources.first().map(|s| s.label.as_str())
+    );
+    (primary, all_sources)
 }
 
 #[tauri::command]
-fn fetch_lyrics(artist: String, track: String) -> Option<String> {
-    resolve_lyrics_multi_source(&artist, &track)
+fn fetch_lyrics(artist: String, track: String, duration: Option<f64>) -> Option<String> {
+    resolve_lyrics_with_sources(&artist, &track, duration).0
 }
 
 fn url_encode(s: &str) -> String {
@@ -419,11 +547,53 @@ fn url_encode_path(s: &str) -> String {
         .collect()
 }
 
+#[cfg(target_os = "android")]
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 fn build_init_script(app: &AppHandle) -> String {
+    #[cfg(not(target_os = "android"))]
     let bridge = include_str!("studio-bridge.js");
+
+    #[cfg(target_os = "android")]
+    let bridge = include_str!("studio-bridge-android.js");
+
     let cfg = load_config_value(app);
     let plugins_dir = get_app_data_dir(app).join("plugins");
-    let mut combined = String::from(bridge);
+    let mut combined = String::new();
+
+    #[cfg(target_os = "android")]
+    {
+        let icon_b64 = encode_base64(include_bytes!("../icons/128x128.png"));
+        combined.push_str(&format!(
+            "window.__DMUSIC_ICON_DATA__ = \"data:image/png;base64,{}\";\n",
+            icon_b64
+        ));
+    }
+
+    combined.push_str(bridge);
     combined.push('\n');
 
     if let Some(arr) = cfg.get("enabledPlugins").and_then(|v| v.as_array()) {
@@ -508,14 +678,20 @@ pub fn run() {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                let duration = payload
+                    .get("duration")
+                    .and_then(|v| v.as_f64())
+                    .filter(|d| *d > 0.0);
                 let h = app_handle.clone();
                 std::thread::spawn(move || {
-                    let lyrics = resolve_lyrics_multi_source(&artist, &track);
+                    let (lyrics, sources) =
+                        resolve_lyrics_with_sources(&artist, &track, duration);
                     let _ = h.emit(
                         "ytm-res-lyrics",
                         json!({
                             "reqId": req_id,
-                            "lyrics": lyrics
+                            "lyrics": lyrics,
+                            "sources": sources
                         }),
                     );
                 });

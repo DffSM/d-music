@@ -5,3 +5,9 @@ migrate.js
 .DS_Store
 Thumbs.db
 *.log
+*.keystore
+*.jks
+keystore.properties
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/app/src/main/jniLibs/
