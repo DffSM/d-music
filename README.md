@@ -7,7 +7,6 @@ A custom YouTube Music desktop client built with built with Tauri (Rust & JavaSc
 - Fullscreen Synced Lyrics (`Alt + L`) with multi-source fallback
 - Persistent Played Song History (`Alt + H`)
 - Built-in toggleable AdBlocker & Anti-AutoPause
-- Custom frameless dark title bar with Google Sign-In navigation
 
 ## Build from Source
 ```bash
