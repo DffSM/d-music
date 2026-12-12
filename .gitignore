@@ -1,0 +1,7 @@
+node_modules/
+src-tauri/target/
+fix.js
+migrate.js
+.DS_Store
+Thumbs.db
+*.log
