@@ -1973,9 +1973,8 @@
     const state = await studioAPI.getState();
     const cfg = Object.assign({}, defaultCfg, state.config || {});
     cfg.layout = Object.assign({}, defaultCfg.layout, cfg.layout || {});
-    if (typeof cfg.zoomFactor !== "number") cfg.zoomFactor = 1.0;
-
-    document.documentElement.style.zoom = String(cfg.zoomFactor);
+    cfg.zoomFactor = 1.0;
+    document.documentElement.style.zoom = "1";
     layoutStyle.textContent = buildLayoutCSS(cfg.layout);
 
     let lastThumbSrc = "";
@@ -2204,115 +2203,6 @@
       await studioAPI.saveConfig(cfg);
     };
     drawer.appendChild(themeSelect);
-
-    const zoomValueSpan = el(
-      "span",
-      {
-        color: "#ff2a6d",
-        fontWeight: "700",
-        fontSize: "11px",
-        background: "rgba(255, 42, 109, 0.14)",
-        border: "1px solid rgba(255, 42, 109, 0.35)",
-        padding: "1px 7px",
-        borderRadius: "6px",
-      },
-      { textContent: Math.round(cfg.zoomFactor * 100) + "%" },
-    );
-    const zoomLabel = el(
-      "div",
-      {
-        fontSize: "11.5px",
-        fontWeight: "500",
-        marginBottom: "5px",
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center",
-      },
-      null,
-      [el("span", null, { textContent: "UI Scale" }), zoomValueSpan],
-    );
-    const zoomSlider = el(
-      "input",
-      { flex: "1", cursor: "pointer", accentColor: "#ff2a6d" },
-      {
-        type: "range",
-        min: "0.75",
-        max: "1.35",
-        step: "0.05",
-        value: String(cfg.zoomFactor),
-      },
-    );
-
-    async function setZoom(newVal, persist) {
-      const clamped =
-        Math.round(Math.min(1.35, Math.max(0.75, newVal)) * 100) / 100;
-      cfg.zoomFactor = clamped;
-      zoomSlider.value = String(clamped);
-      zoomValueSpan.textContent = Math.round(clamped * 100) + "%";
-      document.documentElement.style.zoom = String(clamped);
-      if (persist) await studioAPI.saveConfig(cfg);
-    }
-
-    const zoomBtnStyle = {
-      background: "rgba(255,255,255,0.08)",
-      border: "1px solid rgba(255,255,255,0.14)",
-      color: "#fff",
-      borderRadius: "6px",
-      padding: "3px 9px",
-      fontSize: "11.5px",
-      fontWeight: "700",
-      cursor: "pointer",
-    };
-    const btnZoomOut = el("button", zoomBtnStyle, {
-      textContent: "−",
-      title: "Zoom Out (Ctrl + -)",
-    });
-    const btnZoomIn = el("button", zoomBtnStyle, {
-      textContent: "+",
-      title: "Zoom In (Ctrl + +)",
-    });
-    const btnZoomReset = el(
-      "button",
-      Object.assign({}, zoomBtnStyle, { fontSize: "11px", fontWeight: "600" }),
-      { textContent: "Reset" },
-    );
-
-    btnZoomOut.onclick = () => setZoom(cfg.zoomFactor - 0.05, true);
-    btnZoomIn.onclick = () => setZoom(cfg.zoomFactor + 0.05, true);
-    btnZoomReset.onclick = () => setZoom(1.0, true);
-    zoomSlider.oninput = () => setZoom(parseFloat(zoomSlider.value), false);
-    zoomSlider.onchange = () => studioAPI.saveConfig(cfg);
-
-    window.addEventListener("keydown", (e) => {
-      if (!e.ctrlKey) return;
-      if (e.key === "=" || e.key === "+") {
-        e.preventDefault();
-        setZoom(cfg.zoomFactor + 0.05, true);
-      }
-      if (e.key === "-") {
-        e.preventDefault();
-        setZoom(cfg.zoomFactor - 0.05, true);
-      }
-      if (e.key === "0") {
-        e.preventDefault();
-        setZoom(1.0, true);
-      }
-    });
-
-    drawer.appendChild(zoomLabel);
-    drawer.appendChild(
-      el(
-        "div",
-        {
-          display: "flex",
-          alignItems: "center",
-          gap: "6px",
-          marginBottom: "10px",
-        },
-        null,
-        [btnZoomOut, zoomSlider, btnZoomIn, btnZoomReset],
-      ),
-    );
 
     drawer.appendChild(
       el(
