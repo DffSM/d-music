@@ -1825,38 +1825,33 @@
                     studioAPI.reloadApp();
                 }
             };
-            const BUILTIN_PLUGIN_VERSIONS = {
-                'AdBlocker-Pro.js': 'v1.0.1',
-                'Anti-AutoPause.js': 'v1.0.1',
-                'Album-Motion-FX.js': 'v1.0.1',
-                'Played-History.js': 'v1.0.1'
-            };
-            const pluginVer = BUILTIN_PLUGIN_VERSIONS[p] || 'v1.0.0';
-            drawer.appendChild(el('label', rowBaseStyle, { className: 'ytm-drawer-row' }, [
-                el('span', { display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: '0' }, [
-                    el('span', null, { textContent: displayName }),
-                    el('span', {
-                        fontSize: '9.5px',
-                        fontWeight: '600',
-                        lineHeight: '1',
-                        padding: '2px 5px',
-                        borderRadius: '4px',
-                        background: 'rgba(255, 255, 255, 0.08)',
-                        color: '#9ca3af',
-                        letterSpacing: '0.2px'
-                    }, { textContent: pluginVer })
-                ]),
-                cb
-            ]));
-
             if (p === 'Album-Motion-FX.js') {
-                const presetWrap = el('div', {
+                const motionCard = el('div', Object.assign({}, rowBaseStyle, {
+                    flexDirection: 'column',
+                    alignItems: 'stretch',
+                    gap: '8px'
+                }), { className: 'ytm-drawer-row' });
+
+                const motionTopLine = el('label', {
                     display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    width: '100%',
+                    cursor: 'pointer',
+                    margin: '0'
+                }, null, [
+                    el('span', null, { className: 'ytm-row-title', textContent: displayName }),
+                    cb
+                ]);
+
+                motionCard.appendChild(motionTopLine);
+
+                const presetWrap = el('div', {
+                    display: cb.checked ? 'flex' : 'none',
                     flexDirection: 'column',
                     gap: '6px',
                     padding: '8px 10px',
-                    marginTop: '2px',
-                    marginBottom: '6px',
+                    marginTop: '2px', marginBottom: '0', width: '100%',
                     borderRadius: '8px',
                     background: 'rgba(255, 255, 255, 0.045)',
                     border: '1px solid rgba(255, 255, 255, 0.06)',
@@ -1921,21 +1916,36 @@
 
                 presetWrap.appendChild(presetLabel);
                 presetWrap.appendChild(presetSelect);
-                drawer.appendChild(presetWrap);
+                motionCard.appendChild(presetWrap);
+            
+                const origMotionOnChange = cb.onchange;
+                cb.onchange = async (ev) => {
+                    presetWrap.style.display = cb.checked ? 'flex' : 'none';
+                    if (origMotionOnChange) await origMotionOnChange(ev);
+                };
+
+                drawer.appendChild(motionCard);
+            } else {
+                drawer.appendChild(el('label', rowBaseStyle, { className: 'ytm-drawer-row' }, [
+                    el('span', null, { className: 'ytm-row-title', textContent: displayName }),
+                    cb
+                ]));
             }
         });
     
         // Built-in Plugin Row inside ADD-ONS & PLUGINS: Discord Rich Presence
         if (window.__dmusicDiscordRpc) {
             const rpc = window.__dmusicDiscordRpc;
-            const rpcCb = el('input', { cursor: 'pointer' }, { type: 'checkbox', checked: rpc.isEnabled() });
+            const rpcCb = el('input', { cursor: 'pointer', margin: '0', flexShrink: '0' }, { type: 'checkbox', checked: rpc.isEnabled() });
 
             const rpcStatusEl = el('div', {
                 display: rpc.isEnabled() ? 'block' : 'none',
                 fontSize: '11px',
+                lineHeight: '1.3',
                 color: '#9ca3af',
-                padding: '2px 10px 6px 10px',
-                marginTop: '-2px'
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis'
             }, { id: 'dmusic-discord-rpc-status', textContent: rpc.getStatusText() });
 
             rpcCb.onchange = () => {
@@ -1943,25 +1953,43 @@
                 rpcStatusEl.style.display = rpcCb.checked ? 'block' : 'none';
             };
 
-            drawer.appendChild(el('label', rowBaseStyle, { className: 'ytm-drawer-row' }, [
-                el('span', { display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: '0' }, [
-                    el('span', null, { textContent: 'Discord Rich Presence' }),
-                    el('span', {
-                        fontSize: '9.5px',
-                        fontWeight: '600',
-                        lineHeight: '1',
-                        padding: '2px 5px',
-                        borderRadius: '4px',
-                        background: 'rgba(255, 255, 255, 0.08)',
-                        color: '#9ca3af',
-                        letterSpacing: '0.2px'
-                    }, { textContent: 'v1.0.1' })
-                ]),
+            const rpcTopLine = el('div', {
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                width: '100%',
+                gap: '8px'
+            }, null, [
+                el('span', null, { className: 'ytm-row-title', textContent: 'Discord Rich Presence' }),
                 rpcCb
+            ]);
+
+            drawer.appendChild(el('label', Object.assign({}, rowBaseStyle, {
+                flexDirection: 'column',
+                alignItems: 'stretch',
+                gap: '5px',
+                cursor: 'pointer'
+            }), { className: 'ytm-drawer-row' }, [
+                rpcTopLine,
+                rpcStatusEl
             ]));
-            drawer.appendChild(rpcStatusEl);
             rpc.refreshStatus();
         }
+
+        drawer.appendChild(el('div', {
+            marginTop: '12px',
+            paddingTop: '10px',
+            borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            fontSize: '11px',
+            color: '#6b7280',
+            userSelect: 'none'
+        }, null, [
+            el('span', null, { textContent: 'D-Music Studio' }),
+            el('span', { fontWeight: '600', color: '#9ca3af' }, { textContent: 'v1.0.1' })
+        ]));
 }
 
     if (document.readyState === 'loading') {
@@ -4240,6 +4268,11 @@
         if (document.hidden) return;
         cleanWatchPageStrayOverlay();
         injectMotionControlsInDrawer();
+        const wrapEl = document.getElementById('ytm-album-motion-preset-wrap');
+        if (wrapEl && typeof window.__ytmIsPluginEnabled === 'function') {
+            const on = window.__ytmIsPluginEnabled('Album-Motion-FX.js');
+            wrapEl.style.display = on ? 'flex' : 'none';
+        }
         const selEl = document.getElementById('ytm-album-motion-preset-select');
         if (selEl && document.activeElement !== selEl) {
             const expected = getActivePreset();
@@ -4377,7 +4410,7 @@
 
         if (target.tagName === 'SELECT') {
             const opt = target.options && target.selectedIndex >= 0 ? target.options[target.selectedIndex] : null;
-            const optLabel = opt ? opt.textContent.trim() : target.value;
+            const optLabel = opt ? (opt.querySelector && opt.querySelector('.ytm-row-title') ? opt.querySelector('.ytm-row-title').textContent.trim() : opt.textContent.trim()) : target.value;
             const prefix = target.id === 'ytm-album-motion-preset-select' ? 'Animation: ' : 'Theme: ';
             showStudioToast(prefix + optLabel, 'Changes applied', true);
             return;
