@@ -595,20 +595,16 @@
         url.includes("/youtubei/v1/browse") ||
         url.includes("/youtubei/v1/get_watch")
       ) {
-        try {
-          const cloned = response.clone();
-          const rawText = await cloned.text();
-          const parsed = JSON.parse(rawText);
-          const headers = new Headers(response.headers);
-          headers.delete("content-length");
-          return new Response(JSON.stringify(parsed), {
-            status: response.status,
-            statusText: response.statusText,
-            headers,
-          });
-        } catch (_) {
-          return response;
-        }
+        const origJson = response.json.bind(response);
+        response.json = async function () {
+          const data = await origJson();
+          if (isAdblockEnabled() && data && typeof data === "object") {
+            try {
+              pruneAdsDeep(data, new WeakSet());
+            } catch (_) {}
+          }
+          return data;
+        };
       }
       return response;
     };
