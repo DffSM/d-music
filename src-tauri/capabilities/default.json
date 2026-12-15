@@ -22,6 +22,17 @@
     "core:window:allow-set-fullscreen",
     "core:window:allow-hide",
     "core:window:allow-show",
-    "core:window:allow-set-focus"
+    "core:window:allow-set-focus",
+    "allow-ytm-discord-rpc-update",
+    "allow-ytm-discord-rpc-clear",
+    "allow-get-history",
+    "allow-save-history",
+    "allow-get-state",
+    "allow-save-config",
+    "allow-open-folder",
+    "allow-set-window-glass",
+    "allow-fetch-lyrics",
+    "allow-ytm-set-thumb-playing",
+    "allow-ytm-force-exit"
   ]
 }

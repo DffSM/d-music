@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ytm-discord-rpc-clear"
+description = "Enables the ytm_discord_rpc_clear command without any pre-configured scope."
+commands.allow = ["ytm_discord_rpc_clear"]
+
+[[permission]]
+identifier = "deny-ytm-discord-rpc-clear"
+description = "Denies the ytm_discord_rpc_clear command without any pre-configured scope."
+commands.deny = ["ytm_discord_rpc_clear"]

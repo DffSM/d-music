@@ -1,3 +1,4 @@
+mod discord_rpc;
 #[cfg(target_os = "windows")]
 mod taskbar_controls;
 
@@ -18,7 +19,8 @@ fn ensure_default_plugins(plugins_dir: &PathBuf) {
     let adblocker = plugins_dir.join("AdBlocker-Pro.js");
     let _ = fs::write(
         &adblocker,
-        r##"(function() {
+        r##"// @version 1.0.1
+(function() {
     if (window.__dmusicDomAdblockLoaded) return;
     window.__dmusicDomAdblockLoaded = true;
 
@@ -39,6 +41,7 @@ fn ensure_default_plugins(plugins_dir: &PathBuf) {
     }
 
     const style = document.createElement('style');
+    style.id = 'dmusic-adblock-style';
     style.textContent = `
         ytmusic-mealbar-promo-renderer,
         ytmusic-statement-banner-renderer,
@@ -49,9 +52,16 @@ fn ensure_default_plugins(plugins_dir: &PathBuf) {
         }
     `;
     (document.head || document.documentElement).appendChild(style);
+    style.disabled = !isAdblockOn();
+
+    window.addEventListener('ytm-plugin-toggled', () => {
+        style.disabled = !isAdblockOn();
+    });
 
     setInterval(() => {
-        if (!isAdblockOn()) return;
+        const enabled = isAdblockOn();
+        style.disabled = !enabled;
+        if (!enabled) return;
         document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button')?.click();
         document.querySelector('.ytp-ad-overlay-close-button')?.click();
         const video = document.querySelector('video');
@@ -70,17 +80,35 @@ fn ensure_default_plugins(plugins_dir: &PathBuf) {
     if !played_hist.exists() {
         let _ = fs::write(
             &played_hist,
-            "// Managed by D-Music Studio Core (studio-bridge.js)\n",
+            "// Managed by D-Music Studio Core (studio-bridge.js)
+",
         );
     }
 
     let anti_autopause = plugins_dir.join("Anti-AutoPause.js");
-    if !anti_autopause.exists() {
-        let _ = fs::write(
-            &anti_autopause,
-            r#"(function() {
+    let _ = fs::write(
+        &anti_autopause,
+        r#"// @version 1.0.1
+(function() {
     if (window.__antiAutoPauseLoaded) return;
     window.__antiAutoPauseLoaded = true;
+
+    function isAntiAutoPauseOn() {
+        if (typeof window.__ytmIsPluginEnabled === 'function') {
+            return window.__ytmIsPluginEnabled('Anti-AutoPause.js');
+        }
+        try {
+            const raw = window.localStorage.getItem('ytm_studio_config_cache_v1');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && Array.isArray(parsed.enabledPlugins)) {
+                    return parsed.enabledPlugins.includes('Anti-AutoPause.js');
+                }
+            }
+        } catch (_) {}
+        return true;
+    }
+
     let userPaused = false;
     document.addEventListener('click', (e) => {
         const playBtn = e.target.closest('#play-pause-button, .bl-play-btn');
@@ -96,9 +124,11 @@ fn ensure_default_plugins(plugins_dir: &PathBuf) {
         }
     }, true);
     setInterval(() => {
+        if (!isAntiAutoPauseOn()) return;
         window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 10, clientY: 10 }));
     }, 60000);
     setInterval(() => {
+        if (!isAntiAutoPauseOn()) return;
         const confirmSelectors = [
             'ytmusic-you-there-renderer yt-button-renderer button',
             'ytmusic-you-there-renderer tp-yt-paper-button',
@@ -118,14 +148,14 @@ fn ensure_default_plugins(plugins_dir: &PathBuf) {
         }
     }, 1000);
 })();"#,
-        );
-    }
+    );
 
     let album_motion = plugins_dir.join("Album-Motion-FX.js");
     if !album_motion.exists() {
         let _ = fs::write(
             &album_motion,
-            "// Managed by D-Music Studio Core (studio-bridge.js)\n",
+            "// Managed by D-Music Studio Core (studio-bridge.js)
+",
         );
     }
 }
@@ -596,9 +626,23 @@ fn build_init_script(app: &AppHandle) -> String {
     combined.push_str(bridge);
     combined.push('\n');
 
+    let mut loaded_plugins = std::collections::HashSet::new();
+    for builtin in ["AdBlocker-Pro.js", "Anti-AutoPause.js", "Album-Motion-FX.js", "Played-History.js"] {
+        let p_path = plugins_dir.join(builtin);
+        if let Ok(code) = fs::read_to_string(&p_path) {
+            loaded_plugins.insert(builtin.to_string());
+            combined.push_str(&format!(
+                "\nif (document.readyState === 'loading') {{ document.addEventListener('DOMContentLoaded', () => {{\n{}\n}}); }} else {{\n{}\n}}\n",
+                code, code
+            ));
+        }
+    }
     if let Some(arr) = cfg.get("enabledPlugins").and_then(|v| v.as_array()) {
         for item in arr {
             if let Some(filename) = item.as_str() {
+                if loaded_plugins.contains(filename) {
+                    continue;
+                }
                 let p_path = plugins_dir.join(filename);
                 if let Ok(code) = fs::read_to_string(p_path) {
                     combined.push_str(&format!(
@@ -614,7 +658,8 @@ fn build_init_script(app: &AppHandle) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default()
+        .manage(discord_rpc::DiscordRpcState::default());
 
     #[cfg(target_os = "windows")]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -626,8 +671,10 @@ pub fn run() {
         save_history,
         open_folder,
         set_window_glass,
-        fetch_lyrics
-    ]);
+        fetch_lyrics,
+            discord_rpc::ytm_discord_rpc_update,
+            discord_rpc::ytm_discord_rpc_clear
+        ]);
 
     #[cfg(not(target_os = "windows"))]
     let builder = builder.invoke_handler(tauri::generate_handler![

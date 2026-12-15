@@ -1800,18 +1800,52 @@
             if (p.includes('Better-Synced-Lyrics')) return;
             const displayName = p.replace('.js', '').replace('AdBlocker-Pro', 'AdBlocker');
             const cb = el('input', { cursor: 'pointer' }, { type: 'checkbox', checked: cfg.enabledPlugins.includes(p) });
+            const LIVE_TOGGLE_PLUGINS = new Set([
+                'AdBlocker-Pro.js',
+                'Anti-AutoPause.js',
+                'Album-Motion-FX.js',
+                'Played-History.js'
+            ]);
             cb.onchange = async () => {
                 if (cb.checked && !cfg.enabledPlugins.includes(p)) cfg.enabledPlugins.push(p);
                 if (!cb.checked) cfg.enabledPlugins = cfg.enabledPlugins.filter(x => x !== p);
                 await studioAPI.saveConfig(cfg);
+                window.dispatchEvent(new CustomEvent('ytm-plugin-toggled', {
+                    detail: { plugin: p, enabled: cb.checked, cfg }
+                }));
+                if (LIVE_TOGGLE_PLUGINS.has(p) || (window.__ytmLivePluginHandlers && typeof window.__ytmLivePluginHandlers[p] === 'function')) {
+                    if (window.__ytmLivePluginHandlers && typeof window.__ytmLivePluginHandlers[p] === 'function') {
+                        window.__ytmLivePluginHandlers[p](cb.checked, cfg);
+                    }
+                    return;
+                }
                 if (typeof window.__ytmPromptPluginReload === 'function') {
                     window.__ytmPromptPluginReload(displayName, cb.checked);
                 } else {
                     studioAPI.reloadApp();
                 }
             };
+            const BUILTIN_PLUGIN_VERSIONS = {
+                'AdBlocker-Pro.js': 'v1.0.1',
+                'Anti-AutoPause.js': 'v1.0.1',
+                'Album-Motion-FX.js': 'v1.0.1',
+                'Played-History.js': 'v1.0.1'
+            };
+            const pluginVer = BUILTIN_PLUGIN_VERSIONS[p] || 'v1.0.0';
             drawer.appendChild(el('label', rowBaseStyle, { className: 'ytm-drawer-row' }, [
-                el('span', null, { textContent: displayName }),
+                el('span', { display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: '0' }, [
+                    el('span', null, { textContent: displayName }),
+                    el('span', {
+                        fontSize: '9.5px',
+                        fontWeight: '600',
+                        lineHeight: '1',
+                        padding: '2px 5px',
+                        borderRadius: '4px',
+                        background: 'rgba(255, 255, 255, 0.08)',
+                        color: '#9ca3af',
+                        letterSpacing: '0.2px'
+                    }, { textContent: pluginVer })
+                ]),
                 cb
             ]));
 
@@ -1890,7 +1924,45 @@
                 drawer.appendChild(presetWrap);
             }
         });
-    }
+    
+        // Built-in Plugin Row inside ADD-ONS & PLUGINS: Discord Rich Presence
+        if (window.__dmusicDiscordRpc) {
+            const rpc = window.__dmusicDiscordRpc;
+            const rpcCb = el('input', { cursor: 'pointer' }, { type: 'checkbox', checked: rpc.isEnabled() });
+
+            const rpcStatusEl = el('div', {
+                display: rpc.isEnabled() ? 'block' : 'none',
+                fontSize: '11px',
+                color: '#9ca3af',
+                padding: '2px 10px 6px 10px',
+                marginTop: '-2px'
+            }, { id: 'dmusic-discord-rpc-status', textContent: rpc.getStatusText() });
+
+            rpcCb.onchange = () => {
+                rpc.setEnabled(rpcCb.checked);
+                rpcStatusEl.style.display = rpcCb.checked ? 'block' : 'none';
+            };
+
+            drawer.appendChild(el('label', rowBaseStyle, { className: 'ytm-drawer-row' }, [
+                el('span', { display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: '0' }, [
+                    el('span', null, { textContent: 'Discord Rich Presence' }),
+                    el('span', {
+                        fontSize: '9.5px',
+                        fontWeight: '600',
+                        lineHeight: '1',
+                        padding: '2px 5px',
+                        borderRadius: '4px',
+                        background: 'rgba(255, 255, 255, 0.08)',
+                        color: '#9ca3af',
+                        letterSpacing: '0.2px'
+                    }, { textContent: 'v1.0.1' })
+                ]),
+                rpcCb
+            ]));
+            drawer.appendChild(rpcStatusEl);
+            rpc.refreshStatus();
+        }
+}
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', bootStudio);
@@ -7076,3 +7148,178 @@
     initHistoryStore();
 })();
 /* === YTM_PLAYED_HISTORY_END === */
+
+
+// =========================================================
+// Built-in Plugin Controller: Discord Rich Presence
+// =========================================================
+(function initDiscordRpcController() {
+    if (window.__dmusicDiscordRpc) return;
+
+    const STORAGE_ENABLED_KEY = 'dmusic.plugin.discordRpc.enabled';
+    const STORAGE_CLIENT_ID_KEY = 'dmusic.plugin.discordRpc.clientId';
+    const DEFAULT_CLIENT_ID = '1582225507557048322';
+
+    let rpcEnabled = localStorage.getItem(STORAGE_ENABLED_KEY) !== '0';
+    const discordClientId = DEFAULT_CLIENT_ID;
+    let lastSentSig = '';
+    let lastHeartbeatAt = 0;
+    let statusText = rpcEnabled ? 'Status: Ready (play a song)' : 'Status: Disabled';
+    let statusColor = '#9ca3af';
+
+    function getInvoke() {
+        if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function') {
+            return window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
+        }
+        const core = window.__TAURI__ && (window.__TAURI__.core || window.__TAURI__);
+        return core && typeof core.invoke === 'function' ? core.invoke.bind(core) : null;
+    }
+
+    function setStatus(text, color) {
+        statusText = text;
+        statusColor = color;
+        const el = document.getElementById('dmusic-discord-rpc-status');
+        if (el) {
+            el.textContent = text;
+            el.style.color = color;
+        }
+    }
+
+    function extractNowPlaying() {
+        const bar = document.querySelector('ytmusic-player-bar');
+        const titleEl = bar && bar.querySelector('.title.ytmusic-player-bar');
+        const bylineEl = bar && bar.querySelector('.byline.ytmusic-player-bar');
+        const imgEl = bar && bar.querySelector('img.image');
+        const video = document.querySelector('video');
+        const ms = navigator.mediaSession && navigator.mediaSession.metadata;
+
+        const title = ((titleEl && titleEl.textContent) || (ms && ms.title) || '').trim();
+        let artist = (ms && ms.artist ? ms.artist : '').trim();
+        let album = (ms && ms.album ? ms.album : '').trim();
+
+        if (!artist && bylineEl) {
+            const parts = bylineEl.textContent.split('•').map(function (s) { return s.trim(); }).filter(Boolean);
+            if (parts[0]) artist = parts[0];
+            if (parts[1] && !/^\d{4}$/.test(parts[1])) album = parts[1];
+        }
+
+        let coverUrl = '';
+        if (ms && Array.isArray(ms.artwork) && ms.artwork.length > 0) {
+            coverUrl = ms.artwork[ms.artwork.length - 1].src || '';
+        }
+        if (!coverUrl && imgEl && imgEl.src) {
+            coverUrl = imgEl.src;
+        }
+        if (coverUrl.includes('googleusercontent.com')) {
+            coverUrl = coverUrl.replace(/=w\d+-h\d+[^&?]*/i, '=w544-h544-l90-rj');
+        }
+
+        const isPlaying = Boolean(video && !video.paused && !video.ended && video.readyState >= 2 && title.length > 0);
+        let startMs = 0;
+        let endMs = 0;
+        if (isPlaying && video && Number.isFinite(video.duration) && video.duration > 0) {
+            const posMs = Math.max(0, Math.floor((video.currentTime || 0) * 1000));
+            const durMs = Math.floor(video.duration * 1000);
+            startMs = Date.now() - posMs;
+            endMs = startMs + durMs;
+        }
+
+        return { title: title, artist: artist, album: album, coverUrl: coverUrl, isPlaying: isPlaying, startMs: startMs, endMs: endMs };
+    }
+
+    function clearDiscordPresence() {
+        const invoke = getInvoke();
+        if (!invoke || !discordClientId) return;
+        lastSentSig = 'CLEARED';
+        invoke('ytm_discord_rpc_clear', { clientId: discordClientId })
+            .then(function () {
+                if (rpcEnabled) setStatus('Status: Connected (Idle / Paused)', '#9ca3af');
+                else setStatus('Status: Disabled', '#9ca3af');
+            })
+            .catch(function (err) {
+                setStatus('Status: ' + String(err), '#fbbf24');
+            });
+    }
+
+    function tickDiscordPresence(force) {
+        const invoke = getInvoke();
+        if (!invoke) {
+            setStatus('Status: Tauri IPC unavailable', '#f87171');
+            return;
+        }
+
+        if (!rpcEnabled || !discordClientId) {
+            if (lastSentSig !== 'CLEARED') clearDiscordPresence();
+            return;
+        }
+
+        const track = extractNowPlaying();
+        if (!track.isPlaying || !track.title) {
+            if (lastSentSig !== 'CLEARED') clearDiscordPresence();
+            return;
+        }
+
+        const now = Date.now();
+        const quantizedStart = Math.floor(track.startMs / 3000);
+        const sig = discordClientId + '|' + track.title + '|' + track.artist + '|' + quantizedStart;
+
+        if (!force && sig === lastSentSig && now - lastHeartbeatAt < 15000) {
+            return;
+        }
+
+        lastSentSig = sig;
+        lastHeartbeatAt = now;
+
+        invoke('ytm_discord_rpc_update', {
+            payload: {
+                clientId: discordClientId,
+                title: track.title,
+                artist: track.artist,
+                album: track.album,
+                coverUrl: track.coverUrl,
+                isPlaying: true,
+                startMs: track.startMs,
+                endMs: track.endMs
+            }
+        })
+            .then(function () {
+                setStatus('Status: Connected • ' + track.title, '#4ade80');
+            })
+            .catch(function (err) {
+                setStatus('Status: ' + String(err), '#fbbf24');
+            });
+    }
+
+    function bindVideoListeners() {
+        const video = document.querySelector('video');
+        if (!video || video.__dmusicRpcBound) return;
+        video.__dmusicRpcBound = true;
+        ['play', 'pause', 'seeked', 'loadedmetadata'].forEach(function (evt) {
+            video.addEventListener(evt, function () { tickDiscordPresence(true); });
+        });
+    }
+
+    window.__dmusicDiscordRpc = {
+        isEnabled: function () { return rpcEnabled; },
+        setEnabled: function (val) {
+            rpcEnabled = Boolean(val);
+            localStorage.setItem(STORAGE_ENABLED_KEY, rpcEnabled ? '1' : '0');
+            if (rpcEnabled) tickDiscordPresence(true);
+            else clearDiscordPresence();
+        },
+        getClientId: function () { return discordClientId; },
+        setClientId: function (val) {
+            discordClientId = (val || '').trim() || DEFAULT_CLIENT_ID;
+            localStorage.setItem(STORAGE_CLIENT_ID_KEY, discordClientId);
+            if (rpcEnabled) tickDiscordPresence(true);
+        },
+        getStatusText: function () { return statusText; },
+        refreshStatus: function () { setStatus(statusText, statusColor); }
+    };
+
+    setInterval(function () {
+        bindVideoListeners();
+        tickDiscordPresence(false);
+    }, 2000);
+})();
+

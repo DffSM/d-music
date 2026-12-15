@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ytm-set-thumb-playing"
+description = "Enables the ytm_set_thumb_playing command without any pre-configured scope."
+commands.allow = ["ytm_set_thumb_playing"]
+
+[[permission]]
+identifier = "deny-ytm-set-thumb-playing"
+description = "Denies the ytm_set_thumb_playing command without any pre-configured scope."
+commands.deny = ["ytm_set_thumb_playing"]

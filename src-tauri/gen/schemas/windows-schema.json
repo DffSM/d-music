@@ -123,6 +123,138 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the fetch_lyrics command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-fetch-lyrics",
+          "markdownDescription": "Enables the fetch_lyrics command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_history command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-history",
+          "markdownDescription": "Enables the get_history command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-state",
+          "markdownDescription": "Enables the get_state command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_folder command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-folder",
+          "markdownDescription": "Enables the open_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-config",
+          "markdownDescription": "Enables the save_config command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save_history command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-history",
+          "markdownDescription": "Enables the save_history command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_window_glass command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-window-glass",
+          "markdownDescription": "Enables the set_window_glass command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ytm_discord_rpc_clear command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ytm-discord-rpc-clear",
+          "markdownDescription": "Enables the ytm_discord_rpc_clear command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ytm_discord_rpc_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ytm-discord-rpc-update",
+          "markdownDescription": "Enables the ytm_discord_rpc_update command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ytm_force_exit command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ytm-force-exit",
+          "markdownDescription": "Enables the ytm_force_exit command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ytm_set_thumb_playing command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ytm-set-thumb-playing",
+          "markdownDescription": "Enables the ytm_set_thumb_playing command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the fetch_lyrics command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-fetch-lyrics",
+          "markdownDescription": "Denies the fetch_lyrics command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_history command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-history",
+          "markdownDescription": "Denies the get_history command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-state",
+          "markdownDescription": "Denies the get_state command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_folder command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-folder",
+          "markdownDescription": "Denies the open_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-config",
+          "markdownDescription": "Denies the save_config command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_history command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-history",
+          "markdownDescription": "Denies the save_history command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_window_glass command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-window-glass",
+          "markdownDescription": "Denies the set_window_glass command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ytm_discord_rpc_clear command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ytm-discord-rpc-clear",
+          "markdownDescription": "Denies the ytm_discord_rpc_clear command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ytm_discord_rpc_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ytm-discord-rpc-update",
+          "markdownDescription": "Denies the ytm_discord_rpc_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ytm_force_exit command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ytm-force-exit",
+          "markdownDescription": "Denies the ytm_force_exit command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ytm_set_thumb_playing command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ytm-set-thumb-playing",
+          "markdownDescription": "Denies the ytm_set_thumb_playing command without any pre-configured scope."
+        },
+        {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",
           "type": "string",
           "const": "core:default",

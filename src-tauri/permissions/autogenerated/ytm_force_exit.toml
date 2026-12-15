@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ytm-force-exit"
+description = "Enables the ytm_force_exit command without any pre-configured scope."
+commands.allow = ["ytm_force_exit"]
+
+[[permission]]
+identifier = "deny-ytm-force-exit"
+description = "Denies the ytm_force_exit command without any pre-configured scope."
+commands.deny = ["ytm_force_exit"]
