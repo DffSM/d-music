@@ -623,11 +623,14 @@ fn build_init_script(app: &AppHandle) -> String {
         ));
     }
 
+    if let Ok(cfg_json) = serde_json::to_string(&cfg) {
+        combined.push_str(&format!("window.__DMUSIC_INITIAL_CFG__ = {};\n", cfg_json));
+    }
     combined.push_str(bridge);
     combined.push('\n');
 
     let mut loaded_plugins = std::collections::HashSet::new();
-    for builtin in ["AdBlocker-Pro.js", "Anti-AutoPause.js", "Album-Motion-FX.js", "Played-History.js"] {
+    for builtin in ["AdBlocker-Pro.js", "Anti-AutoPause.js", "Played-History.js"] {
         let p_path = plugins_dir.join(builtin);
         if let Ok(code) = fs::read_to_string(&p_path) {
             loaded_plugins.insert(builtin.to_string());
@@ -656,6 +659,186 @@ fn build_init_script(app: &AppHandle) -> String {
     combined
 }
 
+#[cfg(desktop)]
+const DESKTOP_BROWSER_ARGS: &str = "--js-flags=--max-old-space-size=256 --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --metrics-recording-only --no-first-run";
+
+#[tauri::command]
+async fn open_auth_popup(
+    app: AppHandle,
+    theme: Option<String>,
+    url: Option<String>,
+) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        if let Some(existing) = app.get_webview_window("auth") {
+            let _ = existing.show();
+            let _ = existing.unminimize();
+            let _ = existing.set_focus();
+            return Ok(());
+        }
+
+        let target = url
+            .filter(|u| {
+                u.starts_with("https://accounts.google.com/")
+                    || u.starts_with("https://accounts.youtube.com/")
+            })
+            .unwrap_or_else(|| {
+                "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F%3F__dmusic_auth_done%3D1&hl=en"
+                    .to_string()
+            });
+
+        let parsed_url = target
+            .parse()
+            .map_err(|e| format!("Invalid auth URL: {}", e))?;
+
+        let win_theme = if theme.as_deref() == Some("light") {
+            tauri::Theme::Light
+        } else {
+            tauri::Theme::Dark
+        };
+
+        let popup_w = 480.0;
+        let popup_h = 680.0;
+
+        let handled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let app_for_nav = app.clone();
+
+        let mut builder = WebviewWindowBuilder::new(&app, "auth", WebviewUrl::External(parsed_url))
+            .title("Sign in — D-Music")
+            .inner_size(popup_w, popup_h)
+            .min_inner_size(400.0, 560.0)
+            .resizable(true)
+            .decorations(true)
+            .theme(Some(win_theme))
+            .additional_browser_args(DESKTOP_BROWSER_ARGS)
+            .on_navigation(move |nav_url| {
+                let host = nav_url.host_str().unwrap_or("");
+                let path = nav_url.path();
+                let query = nav_url.query().unwrap_or("");
+
+                let is_auth_done = host == "music.youtube.com"
+                    && (query.contains("__dmusic_auth_done=1")
+                        || (!path.starts_with("/signin")
+                            && !path.starts_with("/accounts")
+                            && !query.contains("action=handle_signin")
+                            && !query.contains("ServiceLogin")));
+
+                if is_auth_done {
+                    if !handled.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        let h = app_for_nav.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(350));
+                            if let Some(auth_w) = h.get_webview_window("auth") {
+                                let _ = auth_w.destroy();
+                            }
+                            if let Some(main_w) = h.get_webview_window("main") {
+                                let _ = main_w.eval(
+                                    "window.__dmusicOnAuthSuccess && window.__dmusicOnAuthSuccess();",
+                                );
+                                let _ = main_w.set_focus();
+                            }
+                        });
+                    }
+                    return false;
+                }
+                true
+            });
+
+        if let Some(main_w) = app.get_webview_window("main") {
+            if let (Ok(pos), Ok(size), Ok(scale)) = (
+                main_w.outer_position(),
+                main_w.outer_size(),
+                main_w.scale_factor(),
+            ) {
+                let x = pos.x as f64 / scale + (size.width as f64 / scale - popup_w) / 2.0;
+                let y = pos.y as f64 / scale + (size.height as f64 / scale - popup_h) / 2.0;
+                builder = builder.position(x, y);
+            } else {
+                builder = builder.center();
+            }
+        } else {
+            builder = builder.center();
+        }
+
+        let auth_win = builder
+            .build()
+            .map_err(|e| format!("Failed to open auth popup: {}", e))?;
+        let _ = auth_win.set_focus();
+    }
+
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, theme, url);
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn focus_auth_popup(app: AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        if let Some(auth_w) = app.get_webview_window("auth") {
+            let _ = auth_w.show();
+            let _ = auth_w.unminimize();
+            let _ = auth_w.set_focus();
+        }
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn close_auth_popup(app: AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        if let Some(auth_w) = app.get_webview_window("auth") {
+            let _ = auth_w.destroy();
+        }
+        if let Some(main_w) = app.get_webview_window("main") {
+            let _ = main_w.eval("window.__dmusicOnAuthClosed && window.__dmusicOnAuthClosed();");
+            let _ = main_w.set_focus();
+        }
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+    }
+    Ok(())
+}
+
+
+fn get_local_playlists_path(app: &AppHandle) -> PathBuf {
+    get_app_data_dir(app).join("local_playlists.json")
+}
+
+#[tauri::command]
+fn get_local_playlists(app: AppHandle) -> Result<String, String> {
+    let path = get_local_playlists_path(&app);
+    if !path.exists() {
+        return Ok(r#"{"version":1,"playlists":[]}"#.to_string());
+    }
+    fs::read_to_string(&path).map_err(|e| format!("Failed to read local playlists: {}", e))
+}
+
+#[tauri::command]
+fn save_local_playlists(app: AppHandle, data: String) -> Result<(), String> {
+    serde_json::from_str::<Value>(&data)
+        .map_err(|e| format!("Invalid local playlists JSON: {}", e))?;
+    let base = get_app_data_dir(&app);
+    fs::create_dir_all(&base)
+        .map_err(|e| format!("Failed to create app data dir: {}", e))?;
+    let path = base.join("local_playlists.json");
+    let tmp = base.join("local_playlists.json.tmp");
+    fs::write(&tmp, data.as_bytes())
+        .map_err(|e| format!("Failed to write temp playlists: {}", e))?;
+    fs::rename(&tmp, &path)
+        .map_err(|e| format!("Failed to save local playlists: {}", e))?;
+    Ok(())
+}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -666,9 +849,14 @@ pub fn run() {
         taskbar_controls::ytm_force_exit,
         taskbar_controls::ytm_set_thumb_playing,
         get_state,
+        open_auth_popup,
+        focus_auth_popup,
+        close_auth_popup,
         save_config,
         get_history,
         save_history,
+        get_local_playlists,
+        save_local_playlists,
         open_folder,
         set_window_glass,
         fetch_lyrics,
@@ -679,9 +867,14 @@ pub fn run() {
     #[cfg(not(target_os = "windows"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         get_state,
+        open_auth_popup,
+        focus_auth_popup,
+        close_auth_popup,
         save_config,
         get_history,
         save_history,
+        get_local_playlists,
+        save_local_playlists,
         open_folder,
         set_window_glass,
         fetch_lyrics
@@ -698,12 +891,60 @@ pub fn run() {
         .initialization_script(&init_script);
 
         #[cfg(desktop)]
+        let app_handle_nav = app.handle().clone();
+
+        #[cfg(desktop)]
         let win_builder = win_builder
             .title("D-Music")
             .inner_size(1280.0, 800.0)
             .decorations(false)
             .transparent(false)
-            .additional_browser_args("--js-flags=--max-old-space-size=256 --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --metrics-recording-only --no-first-run");
+            .additional_browser_args(DESKTOP_BROWSER_ARGS)
+            .on_navigation(move |nav_url| {
+                let host = nav_url.host_str().unwrap_or("");
+                let full_lower = nav_url.as_str().to_ascii_lowercase();
+                let is_google_auth =
+                    host == "accounts.google.com" || host == "accounts.youtube.com";
+                let is_ignored = full_lower.contains("logout")
+                    || full_lower.contains("signout")
+                    || full_lower.contains("servicelogout")
+                    || full_lower.contains("rotatecookies")
+                    || full_lower.contains("checkcookie")
+                    || full_lower.contains("listaccounts");
+
+                if is_google_auth && !is_ignored {
+                    let target_url = nav_url.to_string();
+                    let h = app_handle_nav.clone();
+                    std::thread::spawn(move || {
+                        let saved_theme = load_config_value(&h)
+                            .pointer("/layout/theme")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        if let Some(main_w) = h.get_webview_window("main") {
+                            let _ = main_w.eval(
+                                "window.__dmusicShowAuthBackdrop && window.__dmusicShowAuthBackdrop();",
+                            );
+                        }
+                        tauri::async_runtime::block_on(async move {
+                            if let Err(e) =
+                                open_auth_popup(h.clone(), saved_theme, Some(target_url)).await
+                            {
+                                eprintln!("[D-Music Auth Popup Error] {}", e);
+                                let err_js = format!(
+                                    "window.__dmusicOnAuthError && window.__dmusicOnAuthError({});",
+                                    serde_json::to_string(&e)
+                                        .unwrap_or_else(|_| "\"Unknown error\"".to_string())
+                                );
+                                if let Some(main_w) = h.get_webview_window("main") {
+                                    let _ = main_w.eval(&err_js);
+                                }
+                            }
+                        });
+                    });
+                    return false;
+                }
+                true
+            });
 
         let win = win_builder.build()?;
 
@@ -788,9 +1029,17 @@ pub fn run() {
     });
 
     #[cfg(desktop)]
-    let builder = builder.on_window_event(|_window, event| {
+    let builder = builder.on_window_event(|window, event| {
         if let WindowEvent::CloseRequested { .. } = event {
-            std::process::exit(0);
+            if window.label() == "main" {
+                std::process::exit(0);
+            } else if window.label() == "auth" {
+                if let Some(main_w) = window.app_handle().get_webview_window("main") {
+                    let _ = main_w.eval(
+                        "window.__dmusicOnAuthClosed && window.__dmusicOnAuthClosed();",
+                    );
+                }
+            }
         }
     });
 

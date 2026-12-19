@@ -1,6 +1,6 @@
 [package]
 name = "d-music"
-version = "1.0.1"
+version = "2.0.0"
 description = "D-Music Desktop Player"
 authors = ["DSM"]
 edition = "2021"
