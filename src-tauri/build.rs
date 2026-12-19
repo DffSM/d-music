@@ -13,6 +13,11 @@ fn main() {
                 "fetch_lyrics",
                 "ytm_set_thumb_playing",
                 "ytm_force_exit",
+                "open_auth_popup",
+                "focus_auth_popup",
+                "close_auth_popup",
+                "get_local_playlists",
+                "save_local_playlists",
             ]),
         ),
     )

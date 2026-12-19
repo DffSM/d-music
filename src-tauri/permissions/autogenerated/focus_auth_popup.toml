@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-focus-auth-popup"
+description = "Enables the focus_auth_popup command without any pre-configured scope."
+commands.allow = ["focus_auth_popup"]
+
+[[permission]]
+identifier = "deny-focus-auth-popup"
+description = "Denies the focus_auth_popup command without any pre-configured scope."
+commands.deny = ["focus_auth_popup"]

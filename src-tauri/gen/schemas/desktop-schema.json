@@ -123,10 +123,22 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the close_auth_popup command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-close-auth-popup",
+          "markdownDescription": "Enables the close_auth_popup command without any pre-configured scope."
+        },
+        {
           "description": "Enables the fetch_lyrics command without any pre-configured scope.",
           "type": "string",
           "const": "allow-fetch-lyrics",
           "markdownDescription": "Enables the fetch_lyrics command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the focus_auth_popup command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-focus-auth-popup",
+          "markdownDescription": "Enables the focus_auth_popup command without any pre-configured scope."
         },
         {
           "description": "Enables the get_history command without any pre-configured scope.",
@@ -139,6 +151,12 @@
           "type": "string",
           "const": "allow-get-state",
           "markdownDescription": "Enables the get_state command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_auth_popup command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-auth-popup",
+          "markdownDescription": "Enables the open_auth_popup command without any pre-configured scope."
         },
         {
           "description": "Enables the open_folder command without any pre-configured scope.",
@@ -189,10 +207,22 @@
           "markdownDescription": "Enables the ytm_set_thumb_playing command without any pre-configured scope."
         },
         {
+          "description": "Denies the close_auth_popup command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-close-auth-popup",
+          "markdownDescription": "Denies the close_auth_popup command without any pre-configured scope."
+        },
+        {
           "description": "Denies the fetch_lyrics command without any pre-configured scope.",
           "type": "string",
           "const": "deny-fetch-lyrics",
           "markdownDescription": "Denies the fetch_lyrics command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the focus_auth_popup command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-focus-auth-popup",
+          "markdownDescription": "Denies the focus_auth_popup command without any pre-configured scope."
         },
         {
           "description": "Denies the get_history command without any pre-configured scope.",
@@ -205,6 +235,12 @@
           "type": "string",
           "const": "deny-get-state",
           "markdownDescription": "Denies the get_state command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_auth_popup command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-auth-popup",
+          "markdownDescription": "Denies the open_auth_popup command without any pre-configured scope."
         },
         {
           "description": "Denies the open_folder command without any pre-configured scope.",

@@ -33,6 +33,11 @@
     "allow-set-window-glass",
     "allow-fetch-lyrics",
     "allow-ytm-set-thumb-playing",
-    "allow-ytm-force-exit"
+    "allow-ytm-force-exit",
+    "allow-open-auth-popup",
+    "allow-focus-auth-popup",
+    "allow-close-auth-popup",
+    "allow-get-local-playlists",
+    "allow-save-local-playlists"
   ]
 }
