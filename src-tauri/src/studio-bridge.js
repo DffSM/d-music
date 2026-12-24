@@ -190,7 +190,7 @@
         "  left: 10px;",
         "  top: 42px;",
         "  bottom: 12px;",
-        "  width: 68px;",
+        "  width: var(--dm-pre-rail-w, 232px);",
         "  border-radius: 20px;",
         "  background: var(--dm-pre-rail);",
         "  border: 1px solid var(--dm-pre-border);",
@@ -230,6 +230,13 @@
       root.style.setProperty("--dm-pre-rail", pal.rail);
       root.style.setProperty("--dm-pre-border", pal.border);
       root.style.setProperty("--dm-pre-accent", pal.accent);
+      /* DMUSIC_PREBOOT_RAIL_SYNC */
+      try {
+        const isCol = window.localStorage.getItem("dmusic-left-sidebar-collapsed") === "1";
+        root.style.setProperty("--dm-pre-rail-w", isCol ? "72px" : "232px");
+      } catch (_) {
+        root.style.setProperty("--dm-pre-rail-w", "232px");
+      }
       if (!root.classList.contains("dmusic-preboot")) {
         root.classList.add("dmusic-preboot");
       }
@@ -1706,6 +1713,7 @@
     svg.setAttribute("stroke-width", "1.8");
     svg.setAttribute("stroke-linecap", "round");
     svg.setAttribute("stroke-linejoin", "round");
+      svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
     paths.forEach((d) => {
       const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
       p.setAttribute("d", d);
@@ -1998,12 +2006,163 @@
         if (w) w.minimize().catch(() => {});
       }),
     );
-    winControls.appendChild(
-      mkWinBtn(["M5 5h14v14H5z"], "Maximize / Restore", false, () => {
-        const w = getTauriWin();
-        if (w) w.toggleMaximize().catch(() => {});
-      }),
-    );
+    const MAX_ICON_PATHS = ["M5 5h14v14H5z"];
+    const RESTORE_ICON_PATHS = ["M4.5 8.5h11v11h-11z", "M8.5 8.5V4.5h11v11h-4"];
+    const maxSvg = makeSvg(MAX_ICON_PATHS, 13);
+    const restoreSvg = makeSvg(RESTORE_ICON_PATHS, 13);
+    maxSvg.style.display = "block";
+    restoreSvg.style.display = "none";
+
+    let lastMaxState = null;
+    let isMaxAllowed = true;
+    let syncInFlight = false;
+    let syncPending = false;
+    let optimisticUntil = 0;
+    let clickReconcileTimer = null;
+    let dragCheckTimer = null;
+
+    const maxBtn = mkWinBtn(MAX_ICON_PATHS, "Maximize", false, () => {
+      const w = getTauriWin();
+      if (!w) return;
+      if (lastMaxState !== null) {
+        optimisticUntil = Date.now() + 260;
+        applyMaxBtnState(!lastMaxState);
+      }
+      if (clickReconcileTimer) clearTimeout(clickReconcileTimer);
+      Promise.resolve(w.toggleMaximize())
+        .catch(() => {})
+        .finally(() => {
+          clickReconcileTimer = setTimeout(() => {
+            clickReconcileTimer = null;
+            optimisticUntil = 0;
+            syncMaxBtnIcon(true);
+          }, 280);
+        });
+    });
+    maxBtn.id = "ytm-titlebar-max-btn";
+    maxBtn.setAttribute("aria-label", "Maximize");
+    while (maxBtn.firstChild) maxBtn.removeChild(maxBtn.firstChild);
+    maxBtn.appendChild(maxSvg);
+    maxBtn.appendChild(restoreSvg);
+
+    function applyMaxBtnState(isMax) {
+      const next = Boolean(isMax);
+      if (next === lastMaxState) return;
+      lastMaxState = next;
+      maxSvg.style.display = next ? "none" : "block";
+      restoreSvg.style.display = next ? "block" : "none";
+      const label = next ? "Restore Down" : "Maximize";
+      maxBtn.title = label;
+      maxBtn.setAttribute("aria-label", label);
+      maxBtn.setAttribute("data-win-maximized", next ? "1" : "0");
+    }
+
+    function fallbackIsMaximized() {
+      const aw = window.screen && window.screen.availWidth;
+      const ah = window.screen && window.screen.availHeight;
+      if (!aw || !ah) return false;
+      const left =
+        typeof window.screenX === "number"
+          ? window.screenX
+          : window.screenLeft || 0;
+      const top =
+        typeof window.screenY === "number"
+          ? window.screenY
+          : window.screenTop || 0;
+      const availLeft = (window.screen && window.screen.availLeft) || 0;
+      const availTop = (window.screen && window.screen.availTop) || 0;
+      return (
+        window.outerWidth >= aw - 4 &&
+        window.outerHeight >= ah - 4 &&
+        Math.abs(left - availLeft) <= 12 &&
+        Math.abs(top - availTop) <= 12
+      );
+    }
+
+    function applySafe(isMax, force) {
+      if (!force && Date.now() < optimisticUntil) return;
+      applyMaxBtnState(isMax);
+    }
+
+    function fastCheckOnResize() {
+      if (Date.now() < optimisticUntil) return;
+      if (lastMaxState === true && !fallbackIsMaximized()) {
+        applyMaxBtnState(false);
+      } else if (!isMaxAllowed) {
+        applyMaxBtnState(fallbackIsMaximized());
+      }
+    }
+
+    function syncMaxBtnIcon(force) {
+      fastCheckOnResize();
+      const w = getTauriWin();
+      if (!isMaxAllowed || !w || typeof w.isMaximized !== "function") {
+        applySafe(fallbackIsMaximized(), force);
+        return;
+      }
+      if (syncInFlight) {
+        syncPending = true;
+        return;
+      }
+      syncInFlight = true;
+      const calledAt = Date.now();
+      Promise.resolve(w.isMaximized())
+        .then((isMax) => {
+          if (force || calledAt >= optimisticUntil) {
+            applySafe(isMax, force);
+          }
+        })
+        .catch((err) => {
+          isMaxAllowed = false;
+          console.warn("[D-Music] isMaximized IPC unavailable, fallback to screen bounds:", err);
+          applySafe(fallbackIsMaximized(), force);
+        })
+        .finally(() => {
+          syncInFlight = false;
+          if (syncPending) {
+            syncPending = false;
+            syncMaxBtnIcon(false);
+          }
+        });
+    }
+
+    function onResizeImmediate() {
+      syncMaxBtnIcon(false);
+      if (dragCheckTimer) clearTimeout(dragCheckTimer);
+      dragCheckTimer = setTimeout(() => {
+        dragCheckTimer = null;
+        syncMaxBtnIcon(false);
+      }, 150);
+    }
+
+    let maxResizeBound = false;
+    function bindTauriResizeListener() {
+      if (maxResizeBound) return;
+      const w = getTauriWin();
+      if (!w || typeof w.onResized !== "function") return;
+      maxResizeBound = true;
+      Promise.resolve(w.onResized(() => onResizeImmediate())).catch(() => {
+        maxResizeBound = false;
+      });
+    }
+
+    window.addEventListener("resize", onResizeImmediate);
+    window.addEventListener("focus", () => syncMaxBtnIcon(false));
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) syncMaxBtnIcon(false);
+    });
+    titleBar.addEventListener("dblclick", () => {
+      setTimeout(() => syncMaxBtnIcon(false), 180);
+    });
+    winControls.appendChild(maxBtn);
+    bindTauriResizeListener();
+    syncMaxBtnIcon(true);
+    [120, 400, 1200].forEach((ms) => {
+      setTimeout(() => {
+        bindTauriResizeListener();
+        syncMaxBtnIcon(false);
+      }, ms);
+    });
     winControls.appendChild(
       mkWinBtn(["M6 6l12 12", "M18 6L6 18"], "Close", true, () => {
         try {
@@ -4083,6 +4242,9 @@
   }
 
   function replaceButtonIcon(btn, svgFactory, tag) {
+    /* DMUSIC_FS_LYRICS_CLOSE_X_GUARD_V2 */
+    if (btn && (btn.id === "ytm-lrc-stage-close" || (btn.closest && btn.closest("#ytm-lrc-stage-close")))) return;
+    if (!btn || btn.id === "dmusic-discord-rpc-btn" || btn.id === "ytm-titlebar-max-btn" || (btn.getAttribute && btn.getAttribute("data-dm-discord-toggle") === "1")) return;
     if (!btn || btn.dataset.ytmUpgradedIcon === tag) return;
     const oldSvg = btn.querySelector("svg");
     let size = 19;
@@ -5802,6 +5964,7 @@
     },
     true,
   );
+  window.__ytmShowStudioToast = showStudioToast;
 })();
 /* === YTM_CUSTOMIZER_TOAST_END === */
 
@@ -7543,9 +7706,24 @@
       closeBtn.id = "ytm-lrc-stage-close";
       closeBtn.type = "button";
       closeBtn.title = "Exit Fullscreen Lyrics (Esc)";
-      closeBtn.appendChild(
-        createSvgIcon("0 0 24 24", 14, "M18 6L6 18M6 6l12 12", "stroke"),
-      );
+      /* DMUSIC_FS_LYRICS_CLOSE_X_V1 */
+      const closeIconSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      closeIconSvg.setAttribute("viewBox", "0 0 24 24");
+      closeIconSvg.setAttribute("width", "22");
+      closeIconSvg.setAttribute("height", "22");
+      closeIconSvg.setAttribute("fill", "none");
+      closeIconSvg.setAttribute("stroke", "currentColor");
+      closeIconSvg.setAttribute("stroke-width", "2.2");
+      closeIconSvg.setAttribute("stroke-linecap", "round");
+      closeIconSvg.setAttribute("stroke-linejoin", "round");
+      closeIconSvg.setAttribute("aria-hidden", "true");
+      const closePath1 = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      closePath1.setAttribute("d", "M18 6L6 18");
+      const closePath2 = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      closePath2.setAttribute("d", "M6 6l12 12");
+      closeIconSvg.appendChild(closePath1);
+      closeIconSvg.appendChild(closePath2);
+      closeBtn.appendChild(closeIconSvg);
 
       const onCloseTrigger = (e) => {
         if (e.type === "pointerdown" && e.button !== 0) return;
@@ -9086,6 +9264,7 @@
       el.textContent = text;
       el.style.color = color;
     }
+    syncDiscordToolbarBtn();
   }
 
   function extractNowPlaying() {
@@ -9247,8 +9426,15 @@
     setEnabled: function (val) {
       rpcEnabled = Boolean(val);
       localStorage.setItem(STORAGE_ENABLED_KEY, rpcEnabled ? "1" : "0");
-      if (rpcEnabled) tickDiscordPresence(true);
-      else clearDiscordPresence();
+      if (rpcEnabled) {
+        setStatus("Status: Ready (play a song)", "#9ca3af");
+        tickDiscordPresence(true);
+      } else {
+        setStatus("Status: Disabled", "#9ca3af");
+        clearDiscordPresence();
+      }
+      syncPluginCheckbox();
+      syncDiscordToolbarBtn();
     },
     getClientId: function () {
       return discordClientId;
@@ -9266,7 +9452,237 @@
     },
   };
 
+  const RPC_BTN_ID = "dmusic-discord-rpc-btn";
+  const RPC_STYLE_ID = "dmusic-discord-rpc-btn-style";
+  const DISCORD_PATH_D =
+    "M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z";
+  
+  function injectDiscordBtnStyle() {
+    let style = document.getElementById(RPC_STYLE_ID);
+    if (!style) {
+      style = document.createElement("style");
+      style.id = RPC_STYLE_ID;
+      (document.head || document.documentElement).appendChild(style);
+    }
+    const css = [
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + ",",
+      "html body #ytm-custom-titlebar #dmusic-titlebar-tools #" + RPC_BTN_ID + " {",
+      "  position: relative !important;",
+      "  width: 24px !important;",
+      "  height: 24px !important;",
+      "  min-width: 24px !important;",
+      "  max-width: 24px !important;",
+      "  flex: 0 0 24px !important;",
+      "  padding: 0 !important;",
+      "  margin: 0 !important;",
+      "  border: 1px solid transparent !important;",
+      "  outline: none !important;",
+      "  box-shadow: none !important;",
+      "  border-radius: 6px !important;",
+      "  background: transparent !important;",
+      "  color: #f4f4f5 !important;",
+      "  display: inline-flex !important;",
+      "  align-items: center !important;",
+      "  justify-content: center !important;",
+      "  overflow: visible !important;",
+      "  cursor: pointer !important;",
+      "  visibility: visible !important;",
+      "  opacity: 1 !important;",
+      "  pointer-events: auto !important;",
+      "  -webkit-app-region: no-drag !important;",
+      "  app-region: no-drag !important;",
+      "  transition: background-color 120ms ease, transform 120ms ease !important;",
+      "}",
+      "html[data-dmusic-theme='light'] body #dmusic-titlebar-tools #" + RPC_BTN_ID + ",",
+      "body[data-dmusic-theme='light'] #dmusic-titlebar-tools #" + RPC_BTN_ID + " {",
+      "  color: #1f1b18 !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + ":hover {",
+      "  background: var(--dm-accent-soft, rgba(255, 255, 255, 0.12)) !important;",
+      "  border-color: transparent !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + ":active {",
+      "  transform: scale(0.92) !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + ":focus,",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + ":focus-visible {",
+      "  outline: none !important;",
+      "  border-color: transparent !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + ":focus-visible {",
+      "  box-shadow: 0 0 0 1.5px var(--dm-accent, #f43f5e) !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + " svg {",
+      "  width: 16px !important;",
+      "  height: 16px !important;",
+      "  display: block !important;",
+      "  flex-shrink: 0 !important;",
+      "  fill: currentColor !important;",
+      "  stroke: none !important;",
+      "  overflow: visible !important;",
+      "  pointer-events: none !important;",
+      "  transition: opacity 120ms ease !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + " svg path.dmusic-rpc-logo {",
+      "  fill: currentColor !important;",
+      "  stroke: none !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + "[data-rpc-state='on'] svg path.dmusic-rpc-logo {",
+      "  opacity: 1 !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + "[data-rpc-state='off'] svg path.dmusic-rpc-logo {",
+      "  opacity: 0.52 !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + " .dmusic-rpc-dot {",
+      "  position: absolute !important;",
+      "  right: 0px !important;",
+      "  bottom: 0px !important;",
+      "  width: 9px !important;",
+      "  height: 9px !important;",
+      "  min-width: 9px !important;",
+      "  min-height: 9px !important;",
+      "  border-radius: 999px !important;",
+      "  display: block !important;",
+      "  visibility: visible !important;",
+      "  opacity: 1 !important;",
+      "  z-index: 2 !important;",
+      "  background: #22c55e !important;",
+      "  border: 1.5px solid #0e0a10 !important;",
+      "  box-sizing: border-box !important;",
+      "  pointer-events: none !important;",
+      "  transition: background-color 150ms ease !important;",
+      "}",
+      "html[data-dmusic-theme='light'] body #dmusic-titlebar-tools #" + RPC_BTN_ID + " .dmusic-rpc-dot,",
+      "body[data-dmusic-theme='light'] #dmusic-titlebar-tools #" + RPC_BTN_ID + " .dmusic-rpc-dot {",
+      "  border-color: #faf7f2 !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + "[data-rpc-state='on'] .dmusic-rpc-dot {",
+      "  background: #22c55e !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #" + RPC_BTN_ID + "[data-rpc-state='off'] .dmusic-rpc-dot {",
+      "  background: #ef4444 !important;",
+      "}",
+    ].join("\n");
+    if (style.textContent !== css) style.textContent = css;
+  }
+  
+  function populateDiscordBtnContent(btn) {
+    if (!btn || btn.__dmRpcRebuilding) return;
+    const hasLogo = Boolean(btn.querySelector("svg[data-dm-discord-svg='1']"));
+    const hasDot = Boolean(btn.querySelector(".dmusic-rpc-dot"));
+    if (hasLogo && hasDot) return;
+  
+    btn.__dmRpcRebuilding = true;
+    try {
+      while (btn.firstChild) btn.removeChild(btn.firstChild);
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("width", "16");
+      svg.setAttribute("height", "16");
+      svg.setAttribute("aria-hidden", "true");
+      svg.setAttribute("data-dm-discord-svg", "1");
+      svg.style.setProperty("fill", "currentColor", "important");
+      svg.style.setProperty("stroke", "none", "important");
+  
+      const pathEl = document.createElementNS(ns, "path");
+      pathEl.setAttribute("class", "dmusic-rpc-logo");
+      pathEl.setAttribute("d", DISCORD_PATH_D);
+      pathEl.style.setProperty("fill", "currentColor", "important");
+      pathEl.style.setProperty("stroke", "none", "important");
+      svg.appendChild(pathEl);
+  
+      const dot = document.createElement("span");
+      dot.className = "dmusic-rpc-dot";
+      dot.setAttribute("aria-hidden", "true");
+  
+      btn.appendChild(svg);
+      btn.appendChild(dot);
+    } finally {
+      btn.__dmRpcRebuilding = false;
+    }
+  }
+  
+  function createDiscordToolbarBtn() {
+    const btn = document.createElement("button");
+    btn.id = RPC_BTN_ID;
+    btn.type = "button";
+    btn.className = "dmusic-rpc-tool-btn";
+    btn.setAttribute("data-dm-discord-toggle", "1");
+  
+    populateDiscordBtnContent(btn);
+  
+    btn.addEventListener("mousedown", function (ev) {
+      ev.stopPropagation();
+    });
+    btn.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.__dmusicDiscordRpc.setEnabled(!rpcEnabled);
+      btn.blur();
+    });
+  
+    if (typeof MutationObserver === "function") {
+      const obs = new MutationObserver(function () {
+        if (!btn.__dmRpcRebuilding) populateDiscordBtnContent(btn);
+      });
+      obs.observe(btn, { childList: true });
+      btn.__dmRpcObs = obs;
+    }
+  
+    return btn;
+  }
+  
+  function syncPluginCheckbox() {
+    const statusEl = document.getElementById("dmusic-discord-rpc-status");
+    if (!statusEl) return;
+    statusEl.style.display = rpcEnabled ? "block" : "none";
+    const row = statusEl.closest("label");
+    const cb = row && row.querySelector('input[type="checkbox"]');
+    if (cb && cb.checked !== rpcEnabled) cb.checked = rpcEnabled;
+  }
+  
+  function syncDiscordToolbarBtn() {
+    const btn = document.getElementById(RPC_BTN_ID);
+    if (!btn) return;
+    populateDiscordBtnContent(btn);
+    if (btn.className !== "dmusic-rpc-tool-btn") btn.className = "dmusic-rpc-tool-btn";
+    const mode = rpcEnabled ? "on" : "off";
+    btn.setAttribute("data-rpc-state", mode);
+    btn.setAttribute("aria-pressed", rpcEnabled ? "true" : "false");
+  
+    const baseLabel = rpcEnabled
+      ? "Discord presence on — click to turn off"
+      : "Discord presence off — click to turn on";
+    const hasIpcNote = rpcEnabled && (statusColor === "#fbbf24" || statusColor === "#f87171") && statusText;
+    btn.setAttribute("aria-label", baseLabel);
+    btn.title = hasIpcNote ? baseLabel + "\n" + statusText : baseLabel;
+  }
+  
+  function ensureDiscordToolbarBtn() {
+    const toolsSlot = document.getElementById("dmusic-titlebar-tools");
+    if (!toolsSlot) return;
+    injectDiscordBtnStyle();
+    let btn = document.getElementById(RPC_BTN_ID);
+    if (!btn) btn = createDiscordToolbarBtn();
+    else populateDiscordBtnContent(btn);
+    const signInBtn = document.getElementById("dmusic-titlebar-signin-btn");
+    if (btn.parentElement !== toolsSlot) {
+      if (signInBtn && signInBtn.parentElement === toolsSlot) {
+        toolsSlot.insertBefore(btn, signInBtn);
+      } else {
+        toolsSlot.appendChild(btn);
+      }
+    }
+    syncDiscordToolbarBtn();
+  }
+  
+  [50, 200, 600, 1400, 3000].forEach(function (ms) {
+    setTimeout(ensureDiscordToolbarBtn, ms);
+  });
+  
   setInterval(function () {
+    ensureDiscordToolbarBtn();
     bindVideoListeners();
     tickDiscordPresence(false);
   }, 2000);
@@ -11508,6 +11924,11 @@
 
             pbModeSel("dmusic-mode-idle", "") +
               ", html.dmusic-mode-idle body ytmusic-app #player-bar-background { display: none !important; }",
+/* DMUSIC_PB_NO_BLANK_FLASH */
+            pbActiveSel(":not(.dmusic-pb-ready)") +
+              " { opacity: 0 !important; pointer-events: none !important; transform: translateY(10px) !important; }",
+            pbActiveSel(".dmusic-pb-ready") +
+              " { opacity: 1 !important; transform: translateY(0) !important; transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1) !important; }",
 
             "html.dmusic-mode-split body ytmusic-app, html.dmusic-mode-split body ytmusic-app-layout { width: " +
               splitColW +
@@ -13537,7 +13958,7 @@
     const SIDE_GAP = 10;
     const HOME_SIDE_PAD = 22;
     const HOME_RIGHT_PAD = 36;
-    const DESIRED_TOP_GAP = 20;
+    const DESIRED_TOP_GAP = 12;
     const FALLBACK_RIGHT_BAR_RESERVE = 388;
 
     try {
@@ -14193,26 +14614,27 @@
         }
 
         if (content) {
+          const ccs = getComputedStyle(content);
+          const isFixedContent =
+            ccs.position === "fixed" || ccs.position === "absolute";
           setImp(content, "margin-left", "0px");
           setImp(content, "margin-right", "0px");
           setImp(content, "padding-left", "0px");
           setImp(content, "padding-right", "0px");
-          setImp(content, "width", "100%");
           setImp(content, "min-width", "0px");
           setImp(content, "max-width", "none");
           setImp(content, "box-sizing", "border-box");
 
-          if (!animating) {
-            const ccs = getComputedStyle(content);
-            if (ccs.position === "fixed" || ccs.position === "absolute") {
-              setImp(content, "left", m.leftReserve + "px");
-              setImp(content, "right", "0px");
-              setImp(content, "width", "auto");
-            }
+          if (isFixedContent) {
+            setImp(content, "left", m.leftReserve + "px");
+            setImp(content, "right", "0px");
+            setImp(content, "width", "auto");
+          } else {
+            setImp(content, "width", "100%");
           }
         }
 
-        if (browse && !animating) {
+        /* DMUSIC_OPSI_A_SYNC */ if (browse) {
           const bcs = getComputedStyle(browse);
           const br = browse.getBoundingClientRect();
           if (
@@ -14613,7 +15035,7 @@
             isDispatchingResize = false;
           }
           wakeMainContentImages();
-        }, 120);
+        }, 0);
       }
     }
 
@@ -14940,6 +15362,11 @@
             "  padding-right: 0 !important;",
             "  box-sizing: border-box !important;",
             "}",
+            "/* DMUSIC_HOME_CHIP_TOP_FIX */",
+            "html.dmusic-has-left-panel.dmusic-on-home ytmusic-chip-cloud-chip-renderer {",
+            "  padding-top: 0 !important;",
+            "  margin-top: 0 !important;",
+            "}",
             "html.dmusic-has-left-panel.dmusic-on-home ytmusic-chip-cloud-renderer #chips {",
             "  justify-content: flex-start !important;",
             "  margin-left: 0 !important;",
@@ -15002,19 +15429,25 @@
             "  box-sizing: border-box !important;",
             "}",
 
-            /* Animasi transisi singkat saat toggle sidebar kiri / kanan */
-            "html.dmusic-has-left-panel.dmusic-left-animating body ytmusic-app-layout,",
+            /* Animasi transisi sinkron saat toggle sidebar kiri / kanan */
+            "html.dmusic-has-left-panel.dmusic-left-animating body ytmusic-app-layout {",
+            "  transition: margin-left 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94) !important;",
+            "}",
             "html.dmusic-has-left-panel.dmusic-left-animating body ytmusic-app-layout > #content,",
             "html.dmusic-has-left-panel.dmusic-left-animating body ytmusic-app ytmusic-nav-bar,",
             "html.dmusic-has-left-panel.dmusic-left-animating body ytmusic-app #nav-bar-background,",
-            "html.dmusic-has-left-panel.dmusic-left-animating body ytmusic-app ytmusic-player-bar#player-bar,",
+            "html.dmusic-has-left-panel.dmusic-left-animating body ytmusic-app ytmusic-player-bar#player-bar {",
+            "  transition: left 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), right 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94) !important;",
+            "}",
             "html.dmusic-has-left-panel.dmusic-left-animating #dmusic-left-sidebar-panel {",
-            "  transition: left 0.2s cubic-bezier(0.22, 1, 0.36, 1), right 0.2s cubic-bezier(0.22, 1, 0.36, 1), margin-left 0.2s cubic-bezier(0.22, 1, 0.36, 1), width 0.2s cubic-bezier(0.22, 1, 0.36, 1) !important;",
+            "  transition: width 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), background-color 220ms ease, border-color 220ms ease, box-shadow 220ms ease !important;",
+            "  will-change: width;",
             "}",
             "html.dmusic-has-left-panel.dmusic-right-animating body ytmusic-app ytmusic-player-bar#player-bar,",
             "html.dmusic-has-left-panel.dmusic-right-animating body ytmusic-app ytmusic-player-bar.ytmusic-app {",
-            "  transition: right 0.2s cubic-bezier(0.22, 1, 0.36, 1), left 0.2s cubic-bezier(0.22, 1, 0.36, 1) !important;",
+            "  transition: right 260ms cubic-bezier(0.22, 1, 0.36, 1), left 260ms cubic-bezier(0.22, 1, 0.36, 1) !important;",
             "}",
+
 
             /* Panel Kiri */
             "#dmusic-left-sidebar-panel {",
@@ -15295,17 +15728,68 @@
             "  background: var(--dm-accent-hover);",
             "}",
 
-            /* Mode Collapsed (Compact Rail 72px) — scrollbar disembunyikan */
-            "html.dmusic-left-collapsed .dmusic-left-header { justify-content: center; padding: 12px 0 8px 0; }",
+            /* Mode Collapsed (Compact Rail 72px) — fade & glide halus, scrollbar disembunyikan */
+            ".dmusic-left-header,",
+            ".dmusic-left-nav-list,",
+            ".dmusic-left-pl-card,",
+            ".dmusic-left-pl-head,",
+            ".dmusic-left-pl-scroll {",
+            "  transition: padding 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), margin 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), gap 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);",
+            "}",
+            ".dmusic-left-nav-btn {",
+            "  overflow: hidden;",
+            "  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease, width 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), padding 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), gap 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);",
+            "}",
+            ".dmusic-left-nav-btn svg { flex-shrink: 0; }",
+            ".dmusic-left-pl-item {",
+            "  overflow: hidden;",
+            "  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease, width 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), padding 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), gap 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);",
+            "}",
+            ".dmusic-left-header-title,",
+            ".dmusic-left-label,",
+            ".dmusic-left-meta,",
+            ".dmusic-left-section-title {",
+            "  white-space: nowrap;",
+            "  overflow: hidden;",
+            "  max-width: 220px;",
+            "  opacity: 1;",
+            "  transform: translateX(0);",
+            "  transition: opacity 140ms ease 40ms, transform 180ms cubic-bezier(0.25, 0.46, 0.45, 0.94) 25ms, max-width 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), margin 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), padding 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);",
+            "}",
+            ".dmusic-left-empty {",
+            "  max-height: 140px;",
+            "  opacity: 1;",
+            "  overflow: hidden;",
+            "  transition: opacity 140ms ease 40ms, max-height 190ms cubic-bezier(0.25, 0.46, 0.45, 0.94), padding 220ms ease, margin 220ms ease;",
+            "}",
+            "html.dmusic-left-collapsed .dmusic-left-header { justify-content: center; gap: 0; padding: 12px 0 8px 0; }",
             "html.dmusic-left-collapsed .dmusic-left-header-title,",
             "html.dmusic-left-collapsed .dmusic-left-label,",
             "html.dmusic-left-collapsed .dmusic-left-meta,",
-            "html.dmusic-left-collapsed .dmusic-left-section-title,",
-            "html.dmusic-left-collapsed .dmusic-left-empty { display: none !important; }",
-            "html.dmusic-left-collapsed .dmusic-left-nav-list { padding: 0 12px 10px 12px; align-items: center; }",
-            "html.dmusic-left-collapsed .dmusic-left-nav-btn { width: 42px; height: 40px; padding: 0; justify-content: center; }",
+            "html.dmusic-left-collapsed .dmusic-left-section-title {",
+            "  opacity: 0 !important;",
+            "  transform: translateX(-6px) !important;",
+            "  max-width: 0 !important;",
+            "  min-width: 0 !important;",
+            "  flex: 0 0 0 !important;",
+            "  margin: 0 !important;",
+            "  padding: 0 !important;",
+            "  pointer-events: none !important;",
+            "  transition: opacity 75ms ease, transform 110ms ease, max-width 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), margin 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), padding 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94) !important;",
+            "}",
+            "html.dmusic-left-collapsed .dmusic-left-empty {",
+            "  opacity: 0 !important;",
+            "  max-height: 0 !important;",
+            "  margin: 0 !important;",
+            "  padding-top: 0 !important;",
+            "  padding-bottom: 0 !important;",
+            "  pointer-events: none !important;",
+            "  transition: opacity 70ms ease, max-height 160ms cubic-bezier(0.25, 0.46, 0.45, 0.94), padding 180ms ease, margin 180ms ease !important;",
+            "}",
+            "html.dmusic-left-collapsed .dmusic-left-nav-list { padding: 0 14px 10px 14px; align-items: stretch; }",
+            "html.dmusic-left-collapsed .dmusic-left-nav-btn { width: 42px; height: 40px; padding: 0 11px; gap: 0; justify-content: flex-start; }",
             "html.dmusic-left-collapsed .dmusic-left-pl-card { margin: 0 8px 8px 8px; }",
-            "html.dmusic-left-collapsed .dmusic-left-pl-head { justify-content: center; padding: 8px 0; }",
+            "html.dmusic-left-collapsed .dmusic-left-pl-head { justify-content: center; gap: 0; padding: 8px 0; }",
             "html.dmusic-left-collapsed .dmusic-left-pl-scroll {",
             "  padding: 6px 4px;",
             "  align-items: center;",
@@ -15317,8 +15801,17 @@
             "  width: 0 !important;",
             "  height: 0 !important;",
             "}",
-            "html.dmusic-left-collapsed .dmusic-left-pl-item { width: 44px; height: 44px; padding: 3px; justify-content: center; }",
-          ].join("\n"),
+            "html.dmusic-left-collapsed .dmusic-left-pl-item { width: 44px; height: 44px; padding: 3px; gap: 0; justify-content: center; }",
+            "#dm-lp-sidebar-box { transition: margin 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), padding 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), width 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), border-radius 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94); }",
+                      "/* DMUSIC_SIDEBAR_NORMAL_SCROLL */",
+            "#dmusic-left-pl-scroll, .dmusic-left-pl-scroll { flex: 1 1 0% !important; min-height: 0 !important; overflow-y: auto !important; overflow-x: hidden !important; }",
+            ".dmusic-left-pl-item { flex: 0 0 auto !important; flex-shrink: 0 !important; min-height: 48px !important; box-sizing: border-box !important; }",
+            ".dmusic-left-pl-badge { flex: 0 0 36px !important; flex-shrink: 0 !important; width: 36px !important; height: 36px !important; min-width: 36px !important; min-height: 36px !important; aspect-ratio: 1 / 1 !important; }",
+            "html.dmusic-left-collapsed .dmusic-left-pl-scroll { flex: 1 1 0% !important; min-height: 0 !important; overflow-y: auto !important; overflow-x: hidden !important; align-items: center !important; padding: 6px 0 8px !important; scrollbar-width: none !important; }",
+            "html.dmusic-left-collapsed .dmusic-left-pl-scroll::-webkit-scrollbar { width: 0 !important; display: none !important; }",
+            "html.dmusic-left-collapsed .dmusic-left-pl-item { flex: 0 0 44px !important; flex-shrink: 0 !important; width: 44px !important; height: 44px !important; min-height: 44px !important; max-height: 44px !important; padding: 3px !important; gap: 0 !important; justify-content: center !important; }",
+            "html.dmusic-left-collapsed .dmusic-left-pl-badge { flex: 0 0 36px !important; width: 36px !important; height: 36px !important; min-width: 36px !important; min-height: 36px !important; }",
+].join("\n"),
         ),
       );
       (document.head || document.documentElement).appendChild(style);
@@ -15362,23 +15855,90 @@
         },
         [toggleIcon],
       );
+      /* DMUSIC_OPSI_A_TUNED */
+      let midSyncTimer = 0;
+      let toggleSeq = 0;
+      let lastSyncedBrowseW = -1;
+      let activeTransitionCleanup = null;
+
+      function getBrowseWidthNow() {
+        const b = getActiveBrowse();
+        return b ? Math.round(b.getBoundingClientRect().width) : -1;
+      }
+
+      function finishLeftToggleAnim(seq) {
+        if (seq !== toggleSeq) return;
+        clearTimeout(midSyncTimer);
+        midSyncTimer = 0;
+        clearTimeout(animTimer);
+        animTimer = 0;
+        if (activeTransitionCleanup) {
+          activeTransitionCleanup();
+          activeTransitionCleanup = null;
+        }
+        const root = document.documentElement;
+        if (root) root.classList.remove("dmusic-left-animating");
+        syncMainLayoutShift();
+        const nowW = getBrowseWidthNow();
+        if (lastSyncedBrowseW < 0 || Math.abs(nowW - lastSyncedBrowseW) > 6) {
+          anchorHomeContent(true);
+          lastSyncedBrowseW = nowW;
+        } else {
+          anchorHomeContent(false);
+        }
+        wakeMainContentImages();
+      }
+
       toggleBtn.onclick = () => {
+        const seq = ++toggleSeq;
         collapsed = !collapsed;
         try {
           localStorage.setItem(STORAGE_KEY, collapsed ? "1" : "0");
         } catch (_) {}
+
+        if (activeTransitionCleanup) {
+          activeTransitionCleanup();
+          activeTransitionCleanup = null;
+        }
+        clearTimeout(midSyncTimer);
+        midSyncTimer = 0;
+        clearTimeout(carouselTimer);
+        carouselTimer = 0;
+        clearTimeout(animTimer);
+        lastSyncedBrowseW = -1;
+
         const root = document.documentElement;
         if (root) {
-          root.classList.add("dmusic-left-animating");
-          clearTimeout(animTimer);
-          animTimer = setTimeout(() => {
-            root.classList.remove("dmusic-left-animating");
-            syncMainLayoutShift();
-            anchorHomeContent(true);
-            wakeMainContentImages();
-          }, 260);
+          if (!root.classList.contains("dmusic-left-animating")) {
+            root.classList.add("dmusic-left-animating");
+            void root.offsetWidth;
+          }
         }
+
         applySidebarClasses();
+        syncMainLayoutShift();
+
+        const midDelay = collapsed ? 120 : 90;
+        midSyncTimer = setTimeout(() => {
+          midSyncTimer = 0;
+          if (seq !== toggleSeq) return;
+          anchorHomeContent(true);
+          lastSyncedBrowseW = getBrowseWidthNow();
+        }, midDelay);
+
+        const panelEl = document.getElementById("dmusic-left-sidebar-panel");
+        if (panelEl) {
+          const onEnd = (ev) => {
+            if (ev.target !== panelEl || ev.propertyName !== "width") return;
+            finishLeftToggleAnim(seq);
+          };
+          panelEl.addEventListener("transitionend", onEnd);
+          activeTransitionCleanup = () => {
+            panelEl.removeEventListener("transitionend", onEnd);
+          };
+        }
+
+        animTimer = setTimeout(() => finishLeftToggleAnim(seq), 240);
       };
 
       const header = el("div", null, { className: "dmusic-left-header" }, [
@@ -17692,6 +18252,127 @@
       };
     }
 
+    /* DMUSIC_LP_COVER_BOX */
+    function safeCover(url) {
+      if (typeof url !== "string") return "";
+      const v = url.trim();
+      if (!v) return "";
+      if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(v) && v.length <= 450000) {
+        return v;
+      }
+      if (/^https?:\/\//i.test(v) && v.length <= 1024) return v;
+      return "";
+    }
+
+    function getPlaylistCover(pl) {
+      if (!pl) return "";
+      const custom = safeCover(pl.cover);
+      if (custom) return custom;
+      if (Array.isArray(pl.tracks) && pl.tracks.length > 0 && pl.tracks[0] && pl.tracks[0].thumbnail) {
+        return safeCover(pl.tracks[0].thumbnail);
+      }
+      return "";
+    }
+
+    function buildCoverBadge(pl, cls, iconSize) {
+      const box = el("div", cls);
+      const src = getPlaylistCover(pl);
+      const icSz = iconSize || 15;
+      if (src) {
+        const img = el("img");
+        img.alt = "";
+        img.decoding = "async";
+        img.src = src;
+        img.onerror = () => {
+          box.textContent = "";
+          box.appendChild(lpIcon("music", icSz));
+        };
+        box.appendChild(img);
+      } else {
+        box.appendChild(lpIcon("music", icSz));
+      }
+      return box;
+    }
+
+    function compressCoverFile(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("read_failed"));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error("decode_failed"));
+          img.onload = () => {
+            const size = 256;
+            const canvas = document.createElement("canvas");
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) { reject(new Error("no_ctx")); return; }
+            const iw = img.naturalWidth || img.width || size;
+            const ih = img.naturalHeight || img.height || size;
+            const side = Math.min(iw, ih);
+            const sx = Math.max(0, (iw - side) / 2);
+            const sy = Math.max(0, (ih - side) / 2);
+            ctx.clearRect(0, 0, size, size);
+            ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+            let dataUrl = "";
+            try { dataUrl = canvas.toDataURL("image/webp", 0.82); } catch (_) {}
+            if (!dataUrl || !dataUrl.startsWith("data:image/webp")) {
+              dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+            }
+            if (dataUrl.length > 450000) {
+              dataUrl = canvas.toDataURL("image/jpeg", 0.65);
+            }
+            resolve(dataUrl);
+          };
+          img.src = String(reader.result || "");
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function pickPlaylistCover(playlistId) {
+      const pl = getPlaylist(playlistId);
+      if (!pl) return;
+      const inp = document.createElement("input");
+      inp.type = "file";
+      inp.accept = "image/png,image/jpeg,image/webp,image/gif";
+      inp.onchange = async () => {
+        const file = inp.files && inp.files[0];
+        if (!file) return;
+        if (file.size > 10 * 1024 * 1024) {
+          flashStatus("Image too large (max 10 MB).");
+          return;
+        }
+        try {
+          const dataUrl = await compressCoverFile(file);
+          const safe = safeCover(dataUrl);
+          if (!safe) {
+            flashStatus("Unsupported image format.");
+            return;
+          }
+          const target = getPlaylist(playlistId);
+          if (!target) return;
+          target.cover = safe;
+          target.updatedAt = Date.now();
+          persistStore();
+          flashStatus("Playlist cover updated.");
+        } catch (_) {
+          flashStatus("Failed to load image.");
+        }
+      };
+      inp.click();
+    }
+
+    function removePlaylistCover(playlistId) {
+      const pl = getPlaylist(playlistId);
+      if (!pl || !pl.cover) return;
+      pl.cover = "";
+      pl.updatedAt = Date.now();
+      persistStore();
+      flashStatus("Custom cover removed.");
+    }
+
     function normalizeStore(raw) {
       const out = { version: 1, playlists: [] };
       const list =
@@ -17713,9 +18394,12 @@
           const nt = normalizeTrack(srcTracks[j]);
           if (nt) tracks.push(nt);
         }
+        const rawShare = typeof p.shareId === "string" ? p.shareId.trim().toUpperCase() : "";
         out.playlists.push({
           id: String(p.id || makeId("lp")),
+          shareId: /^DM-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(rawShare) ? rawShare : "",
           name,
+          cover: safeCover(p.cover),
           createdAt: Number(p.createdAt) || Date.now(),
           updatedAt: Number(p.updatedAt) || Date.now(),
           tracks,
@@ -17750,6 +18434,319 @@
       return store.playlists.find((p) => p.id === id) || null;
     }
 
+    /* DMUSIC_LP_UI_SHAREID */
+    /* DMUSIC_LP_ROUND2_FIX */
+    let copiedShareId = null;
+    let createMode = "new";
+    let createDraft = "";
+    let createCodeDraft = "";
+    let shouldFocusCreate = false;
+
+    function normalizeShortShareId(input) {
+      const compact = String(input || "").trim().toUpperCase().replace(/\s+/g, "");
+      if (/^DM-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(compact)) return compact;
+      const noDash = compact.replace(/-/g, "");
+      if (/^DM[A-Z0-9]{8}$/.test(noDash)) {
+        return "DM-" + noDash.slice(2, 6) + "-" + noDash.slice(6, 10);
+      }
+      return "";
+    }
+
+    function decodeBase64UrlUtf8(b64u) {
+      let b64 = String(b64u || "").replace(/-/g, "+").replace(/_/g, "/");
+      while (b64.length % 4) b64 += "=";
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      if (typeof TextDecoder === "function") {
+        return new TextDecoder("utf-8").decode(bytes);
+      }
+      let pct = "";
+      for (let i = 0; i < bytes.length; i++) {
+        pct += "%" + ("0" + bytes[i].toString(16)).slice(-2);
+      }
+      return decodeURIComponent(pct);
+    }
+
+    function importPlaylistByCode(rawInput) {
+      const input = String(rawInput || "").trim();
+      if (!input) {
+        flashStatus("Enter a Playlist ID or share code.");
+        return false;
+      }
+      const shortId = normalizeShortShareId(input);
+      if (shortId) {
+        const existing = store.playlists.find(
+          (p) => p && typeof p.shareId === "string" && p.shareId.trim().toUpperCase() === shortId,
+        );
+        if (existing) {
+          selectedId = existing.id;
+          showCreateInline = false;
+          createMode = "new";
+          createCodeDraft = "";
+          shouldFocusCreate = false;
+          flashStatus('Opened playlist "' + existing.name + '" (' + shortId + ").");
+          return true;
+        }
+        // TODO: sambungkan ke endpoint backend saat siap (GET /api/playlists/:shortId)
+        flashStatus("ID " + shortId + " not found on this PC (online ID sync is not connected yet).");
+        return false;
+      }
+      let payloadStr = "";
+      if (/^DMP1:/i.test(input)) {
+        try {
+          payloadStr = decodeBase64UrlUtf8(input.slice(5).trim());
+        } catch (_) {
+          flashStatus("Invalid DMP1 share code.");
+          return false;
+        }
+      } else if (input.startsWith("{") || input.startsWith("[")) {
+        payloadStr = input;
+      } else {
+        flashStatus("Invalid code. Use DM-XXXX-XXXX or a DMP1: share code.");
+        return false;
+      }
+      try {
+        const parsed = JSON.parse(payloadStr);
+        const wrapped =
+          parsed && Array.isArray(parsed.playlists)
+            ? parsed
+            : Array.isArray(parsed)
+              ? { version: 1, playlists: parsed }
+              : parsed && typeof parsed === "object" && parsed.name
+                ? { version: 1, playlists: [parsed] }
+                : null;
+        const normalized = wrapped ? normalizeStore(wrapped) : { version: 1, playlists: [] };
+        if (!normalized.playlists.length) {
+          flashStatus("No valid playlist found in that code.");
+          return false;
+        }
+        const usedShareIds = new Set(
+          store.playlists.map((x) => x && x.shareId).filter(Boolean),
+        );
+        normalized.playlists.forEach((p) => {
+          p.id = makeId("lp");
+          if (!isValidShareId(p.shareId) || usedShareIds.has(p.shareId.trim().toUpperCase())) {
+            p.shareId = makeShareId(usedShareIds);
+          } else {
+            p.shareId = p.shareId.trim().toUpperCase();
+          }
+          usedShareIds.add(p.shareId);
+          store.playlists.unshift(p);
+        });
+        selectedId = normalized.playlists[0].id;
+        showCreateInline = false;
+        createMode = "new";
+        createCodeDraft = "";
+        shouldFocusCreate = false;
+        persistStore();
+        flashStatus(
+          normalized.playlists.length === 1
+            ? 'Added "' + normalized.playlists[0].name + '" (' + normalized.playlists[0].tracks.length + " tracks)."
+            : normalized.playlists.length + " playlists added from code.",
+        );
+        return true;
+      } catch (_) {
+        flashStatus("Failed to decode playlist code.");
+        return false;
+      }
+    }
+    let copiedTimer = 0;
+
+    function makeShareId(existingSet) {
+      const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+      for (let attempt = 0; attempt < 32; attempt++) {
+        let p1 = "";
+        let p2 = "";
+        const bytes = new Uint8Array(8);
+        if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+          window.crypto.getRandomValues(bytes);
+        } else {
+          for (let k = 0; k < 8; k++) bytes[k] = Math.floor(Math.random() * 256);
+        }
+        for (let i = 0; i < 4; i++) p1 += chars[bytes[i] % chars.length];
+        for (let i = 4; i < 8; i++) p2 += chars[bytes[i] % chars.length];
+        const candidate = "DM-" + p1 + "-" + p2;
+        if (!existingSet || !existingSet.has(candidate)) return candidate;
+      }
+      const tailId = Date.now().toString(36).toUpperCase().slice(-8).padStart(8, "X");
+      return "DM-" + tailId.slice(0, 4) + "-" + tailId.slice(4, 8);
+    }
+
+    function isValidShareId(val) {
+      return typeof val === "string" && /^DM-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(val.trim().toUpperCase());
+    }
+
+    function ensureAllShareIds() {
+      if (!store || !Array.isArray(store.playlists)) return false;
+      const used = new Set();
+      for (let i = 0; i < store.playlists.length; i++) {
+        const p = store.playlists[i];
+        if (p && isValidShareId(p.shareId)) {
+          const norm = p.shareId.trim().toUpperCase();
+          p.shareId = norm;
+          used.add(norm);
+        }
+      }
+      let changed = false;
+      for (let i = 0; i < store.playlists.length; i++) {
+        const p = store.playlists[i];
+        if (!p) continue;
+        if (!isValidShareId(p.shareId)) {
+          const next = makeShareId(used);
+          used.add(next);
+          p.shareId = next;
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    function fallbackCopyText(val) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = val;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.top = "-9999px";
+        ta.style.left = "-9999px";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        return ok;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function copyTextToClipboard(text) {
+      const val = String(text || "");
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        return navigator.clipboard.writeText(val).then(
+          () => true,
+          () => fallbackCopyText(val),
+        );
+      }
+      return Promise.resolve(fallbackCopyText(val));
+    }
+
+    function lpIcon(name, size) {
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      const sz = size || 14;
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("width", String(sz));
+      svg.setAttribute("height", String(sz));
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "2");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.style.display = "block";
+      svg.style.flexShrink = "0";
+      svg.setAttribute("aria-hidden", "true");
+      const specs = {
+        play: [{ tag: "polygon", points: "6.5 4.8 19.2 12 6.5 19.2 6.5 4.8", fill: "currentColor", stroke: "none" }],
+        shuffle: [
+          { tag: "polyline", points: "16 3 21 3 21 8" },
+          { tag: "line", x1: "4", y1: "20", x2: "21", y2: "3" },
+          { tag: "polyline", points: "21 16 21 21 16 21" },
+          { tag: "line", x1: "15", y1: "15", x2: "21", y2: "21" },
+          { tag: "line", x1: "4", y1: "4", x2: "9", y2: "9" },
+        ],
+        plus: [
+          { tag: "line", x1: "12", y1: "5", x2: "12", y2: "19" },
+          { tag: "line", x1: "5", y1: "12", x2: "19", y2: "12" },
+        ],
+        x: [
+          { tag: "line", x1: "18", y1: "6", x2: "6", y2: "18" },
+          { tag: "line", x1: "6", y1: "6", x2: "18", y2: "18" },
+        ],
+        arrowUp: [
+          { tag: "line", x1: "12", y1: "19", x2: "12", y2: "5" },
+          { tag: "polyline", points: "6 11 12 5 18 11" },
+        ],
+        arrowDown: [
+          { tag: "line", x1: "12", y1: "5", x2: "12", y2: "19" },
+          { tag: "polyline", points: "6 13 12 19 18 13" },
+        ],
+        chevLeft: [{ tag: "polyline", points: "15 18 9 12 15 6" }],
+        chevRight: [{ tag: "polyline", points: "9 18 15 12 9 6" }],
+        download: [
+          { tag: "path", d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" },
+          { tag: "polyline", points: "7 10 12 15 17 10" },
+          { tag: "line", x1: "12", y1: "15", x2: "12", y2: "3" },
+        ],
+        upload: [
+          { tag: "path", d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" },
+          { tag: "polyline", points: "17 8 12 3 7 8" },
+          { tag: "line", x1: "12", y1: "3", x2: "12", y2: "15" },
+        ],
+        pencil: [
+          { tag: "path", d: "M12 20h9" },
+          { tag: "path", d: "M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" },
+        ],
+        trash: [
+          { tag: "polyline", points: "3 6 5 6 21 6" },
+          { tag: "path", d: "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" },
+          { tag: "path", d: "M10 11v6" },
+          { tag: "path", d: "M14 11v6" },
+          { tag: "path", d: "M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" },
+        ],
+        copy: [
+          { tag: "rect", x: "9", y: "9", width: "13", height: "13", rx: "2" },
+          { tag: "path", d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" },
+        ],
+        check: [{ tag: "polyline", points: "20 6 9 17 4 12" }],
+        hash: [
+          { tag: "line", x1: "4", y1: "9", x2: "20", y2: "9" },
+          { tag: "line", x1: "4", y1: "15", x2: "20", y2: "15" },
+          { tag: "line", x1: "10", y1: "3", x2: "8", y2: "21" },
+          { tag: "line", x1: "16", y1: "3", x2: "14", y2: "21" },
+        ],
+        camera: [
+          { tag: "path", d: "M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z" },
+          { tag: "circle", cx: "12", cy: "13", r: "3" },
+        ],
+        music: [
+          { tag: "path", d: "M9 18V5l12-2v13" },
+          { tag: "circle", cx: "6", cy: "18", r: "3" },
+          { tag: "circle", cx: "18", cy: "16", r: "3" },
+        ],
+      };
+      const defs = specs[name] || [];
+      for (let i = 0; i < defs.length; i++) {
+        const d = defs[i];
+        const node = document.createElementNS(ns, d.tag);
+        for (const k in d) {
+          if (k !== "tag") node.setAttribute(k, d[k]);
+        }
+        svg.appendChild(node);
+      }
+      return svg;
+    }
+
+    function restoreAndEnsureShareIds(parsedObj) {
+      const map = Object.create(null);
+      if (parsedObj && Array.isArray(parsedObj.playlists)) {
+        for (let i = 0; i < parsedObj.playlists.length; i++) {
+          const p = parsedObj.playlists[i];
+          if (p && p.id && isValidShareId(p.shareId)) {
+            map[p.id] = p.shareId.trim().toUpperCase();
+          }
+        }
+      }
+      if (store && Array.isArray(store.playlists)) {
+        for (let i = 0; i < store.playlists.length; i++) {
+          const p = store.playlists[i];
+          if (p && p.id && !p.shareId && map[p.id]) p.shareId = map[p.id];
+        }
+      }
+      return ensureAllShareIds();
+    }
+
     function flashStatus(msg) {
       statusMsg = msg;
       clearTimeout(statusTimer);
@@ -17769,9 +18766,16 @@
           const rawStr = await inv("get_local_playlists");
           const parsed = JSON.parse(rawStr || '{"version":1,"playlists":[]}');
           store = normalizeStore(parsed);
+          const assignedIds = restoreAndEnsureShareIds(parsed);
+          const syncedPayload = JSON.stringify(store);
           try {
-            localStorage.setItem(FALLBACK_KEY, JSON.stringify(store));
+            localStorage.setItem(FALLBACK_KEY, syncedPayload);
           } catch (_) {}
+          if (assignedIds) {
+            saveChain = saveChain
+              .then(() => inv("save_local_playlists", { data: syncedPayload }))
+              .catch(() => {});
+          }
           loaded = true;
           afterStoreChanged();
           return;
@@ -17781,13 +18785,22 @@
       }
       try {
         const raw = localStorage.getItem(FALLBACK_KEY);
-        if (raw) store = normalizeStore(JSON.parse(raw));
+        if (raw) {
+          const parsedFb = JSON.parse(raw);
+          store = normalizeStore(parsedFb);
+          if (restoreAndEnsureShareIds(parsedFb)) {
+            try {
+              localStorage.setItem(FALLBACK_KEY, JSON.stringify(store));
+            } catch (_) {}
+          }
+        }
       } catch (_) {}
       loaded = true;
       afterStoreChanged();
     }
 
     function persistStore() {
+      ensureAllShareIds();
       const payload = JSON.stringify(store);
       try {
         localStorage.setItem(FALLBACK_KEY, payload);
@@ -18031,9 +19044,14 @@
         flashStatus("Playlist name cannot be empty.");
         return null;
       }
+      const existingShareIds = new Set(
+        store.playlists.map((x) => x && x.shareId).filter(Boolean),
+      );
       const pl = {
         id: makeId("lp"),
+        shareId: makeShareId(existingShareIds),
         name: clean,
+        cover: "",
         createdAt: Date.now(),
         updatedAt: Date.now(),
         tracks: [],
@@ -18045,12 +19063,24 @@
       return pl;
     }
 
+    /* DMUSIC_LP_TOAST_ONLINE_V1 */
+    function notifyToast(title, subtitle, isOk) {
+      if (typeof window.__ytmShowStudioToast === "function") {
+        try {
+          window.__ytmShowStudioToast(title, subtitle || "", isOk !== false);
+          return true;
+        } catch (_) {}
+      }
+      flashStatus(subtitle ? title + " \u2014 " + subtitle : title);
+      return false;
+    }
+
     function addTrack(playlistId, track, allowDup) {
       const pl = getPlaylist(playlistId);
       const nt = normalizeTrack(track);
       if (!pl || !nt) return false;
       if (!allowDup && pl.tracks.some((t) => t.videoId === nt.videoId)) {
-        flashStatus('"' + nt.title + '" is already in ' + pl.name + ".");
+        notifyToast('Already in "' + pl.name + '"', nt.title, false);
         return false;
       }
       pl.tracks.push(nt);
@@ -18060,7 +19090,7 @@
         writeQueue(activeQueue);
       }
       persistStore();
-      flashStatus('Added to "' + pl.name + '".');
+      notifyToast('Added to "' + pl.name + '"', nt.title, true);
       return true;
     }
 
@@ -18144,8 +19174,17 @@
               flashStatus("JSON file does not contain valid playlists.");
               return;
             }
+            const usedShareIds = new Set(
+              store.playlists.map((x) => x && x.shareId).filter(Boolean),
+            );
             incoming.playlists.forEach((p) => {
               p.id = makeId("lp");
+              if (!isValidShareId(p.shareId) || usedShareIds.has(p.shareId.trim().toUpperCase())) {
+                p.shareId = makeShareId(usedShareIds);
+              } else {
+                p.shareId = p.shareId.trim().toUpperCase();
+              }
+              usedShareIds.add(p.shareId);
               store.playlists.unshift(p);
             });
             selectedId = incoming.playlists[0].id;
@@ -18252,13 +19291,39 @@
         "  border: 1px solid var(--dm-border-subtle, rgba(255,255,255,0.12));",
         "  background: #14121d; color: var(--dm-text, #f5f5f8);",
         "  display: flex; align-items: center; justify-content: space-between; gap: 14px;",
-        "  font-family: 'Segoe UI', system-ui, sans-serif;",
+        "  font-family: 'Roboto', 'YouTube Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;",
+        "}",
+        "/* DMUSIC_LP_LIGHT_THEME */",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal-backdrop,",
+        "body[data-dmusic-theme='light'] #dm-lp-modal-backdrop {",
+        "  background: rgba(31, 27, 24, 0.36) !important;",
+        "  backdrop-filter: blur(5px) !important;",
+        "  -webkit-backdrop-filter: blur(5px) !important;",
+        "}",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal,",
+        "body[data-dmusic-theme='light'] #dm-lp-modal {",
+        "  background: #faf6f0 !important;",
+        "  color: #1f1b18 !important;",
+        "  border-color: rgba(31, 27, 24, 0.14) !important;",
+        "  box-shadow: 0 24px 60px rgba(31, 27, 24, 0.18), 0 4px 16px rgba(31, 27, 24, 0.08) !important;",
+        "}",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-mhead,",
+        "body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-mhead {",
+        "  background: rgba(31, 27, 24, 0.025) !important;",
+        "  border-bottom-color: rgba(31, 27, 24, 0.10) !important;",
+        "}",
+        "html[data-dmusic-theme='light'] body #dm-lp-popover,",
+        "body[data-dmusic-theme='light'] #dm-lp-popover {",
+        "  background: #faf6f0 !important;",
+        "  color: #1f1b18 !important;",
+        "  border-color: rgba(31, 27, 24, 0.14) !important;",
+        "  box-shadow: 0 18px 42px rgba(31, 27, 24, 0.16), 0 4px 14px rgba(31, 27, 24, 0.08) !important;",
         "}",
         "#dm-lp-modal-backdrop {",
         "  position: fixed; inset: 32px 0 0 0; z-index: 2147483640;",
         "  background: rgba(8, 8, 12, 0.72);",
         "  display: flex; align-items: center; justify-content: center; padding: 20px;",
-        "  font-family: 'Segoe UI', system-ui, sans-serif;",
+        "  font-family: 'Roboto', 'YouTube Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;",
         "}",
         "#dm-lp-modal {",
         "  width: min(860px, 94vw); height: min(600px, 84vh); border-radius: 18px;",
@@ -18309,10 +19374,122 @@
         "  position: fixed; z-index: 2147483641; width: 250px; padding: 10px; border-radius: 12px;",
         "  background: #14121d; color: var(--dm-text, #f5f5f8);",
         "  border: 1px solid var(--dm-border, rgba(255,255,255,0.16));",
-        "  box-shadow: 0 14px 36px rgba(0,0,0,0.48); font-family: 'Segoe UI', system-ui, sans-serif;",
+        "  box-shadow: 0 14px 36px rgba(0,0,0,0.48); font-family: 'Roboto', 'YouTube Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;",
         "  display: flex; flex-direction: column; gap: 6px;",
         "}",
-      ].join("\n");
+        "/* DMUSIC_LP_POLISH_CSS */",
+        "#dm-lp-modal, #dm-lp-sidebar-box, #dm-lp-popover, #dm-lp-lib-card { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }",
+        "#dm-lp-modal .dm-lp-mtitle { font-family: 'YouTube Sans', 'Roboto', -apple-system, sans-serif; font-size: 15px; font-weight: 700; letter-spacing: -0.015em; }",
+        "#dm-lp-modal .dm-lp-heading { font-family: 'YouTube Sans', 'Roboto', -apple-system, sans-serif; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }",
+        ".dm-lp-badge { display: inline-flex; align-items: center; line-height: 1; padding: 3px 7px; font-size: 9.5px; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; }",
+        ".dm-lp-sb-count { font-variant-numeric: tabular-nums; font-weight: 600; }",
+        ".dm-lp-sb-add { padding: 0; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease; }",
+        ".dm-lp-sb-add:active { transform: scale(0.92); }",
+        ".dm-lp-sb-compact { padding: 0; transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease, transform 90ms ease; }",
+        ".dm-lp-sb-compact:active { transform: scale(0.94); }",
+        ".dm-lp-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; line-height: 1; letter-spacing: 0.01em; white-space: nowrap; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease, filter 140ms ease; }",
+        ".dm-lp-btn:active { transform: scale(0.96); }",
+        ".dm-lp-btn-icon { width: 32px; height: 32px; padding: 0; }",
+        ".dm-lp-btn-danger:hover { border-color: rgba(239, 68, 68, 0.6); color: #f87171; background: rgba(239, 68, 68, 0.12); }",
+        ".dm-lp-mini-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border-radius: 7px; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease; }",
+        ".dm-lp-mini-btn:active { transform: scale(0.92); }",
+        ".dm-lp-mini-btn:disabled { opacity: 0.3; pointer-events: none; }",
+        ".dm-lp-mini-danger:hover { border-color: rgba(239, 68, 68, 0.55); color: #f87171; background: rgba(239, 68, 68, 0.12); }",
+        "#dm-lp-sidebar-box .dm-lp-mini-btn { width: 22px; height: 22px; border-radius: 6px; }",
+        ".dm-lp-tartist { font-variant-numeric: tabular-nums; margin-top: 1px; }",
+        ".dm-lp-thumb { background: var(--dm-surface-elevated, rgba(255,255,255,0.08)); }",
+        ".dm-lp-id-chip { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 9px; border: 1px dashed var(--dm-border, rgba(255,255,255,0.22)); background: color-mix(in srgb, var(--dm-surface-elevated, rgba(255,255,255,0.05)) 90%, transparent); color: var(--dm-text-dim, rgba(245,245,248,0.72)); font-size: 11.5px; line-height: 1; cursor: pointer; white-space: nowrap; transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 90ms ease; }",
+        ".dm-lp-id-chip:hover { border-style: solid; border-color: var(--dm-accent, #ff2a6d); color: var(--dm-text, #f5f5f8); background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 12%, transparent); }",
+        ".dm-lp-id-chip:active { transform: scale(0.97); }",
+        ".dm-lp-id-chip.is-copied { border-style: solid; border-color: #22c55e; color: #4ade80; background: rgba(34, 197, 94, 0.12); }",
+        ".dm-lp-id-label { font-size: 9.5px; font-weight: 700; letter-spacing: 0.08em; opacity: 0.65; text-transform: uppercase; }",
+        ".dm-lp-id-code { font-family: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; font-weight: 600; letter-spacing: 0.05em; color: var(--dm-text, #f5f5f8); font-variant-numeric: tabular-nums; }",
+        ".dm-lp-id-chip.is-copied .dm-lp-id-code { color: #4ade80; }",
+        ".dm-lp-status { font-variant-numeric: tabular-nums; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-mleft, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-mleft { border-right-color: rgba(31, 27, 24, 0.10) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-btn:not(.dm-lp-btn-accent), body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-btn:not(.dm-lp-btn-accent) { background: rgba(31, 27, 24, 0.045) !important; border-color: rgba(31, 27, 24, 0.14) !important; color: #1f1b18 !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-btn:not(.dm-lp-btn-accent):hover, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-btn:not(.dm-lp-btn-accent):hover { background: rgba(31, 27, 24, 0.085) !important; border-color: var(--dm-accent, #e11d48) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-btn-danger:hover, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-btn-danger:hover { border-color: rgba(220, 38, 38, 0.45) !important; color: #dc2626 !important; background: rgba(220, 38, 38, 0.08) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-input, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-input { background: #ffffff !important; border-color: rgba(31, 27, 24, 0.16) !important; color: #1f1b18 !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-sb-item, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-sb-item { color: #1f1b18 !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-sb-count, html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-tartist, html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-sb-empty, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-sb-count, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-tartist, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-sb-empty { color: rgba(31, 27, 24, 0.62) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-track:hover, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-track:hover { background: rgba(31, 27, 24, 0.045) !important; border-color: rgba(31, 27, 24, 0.09) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-mini-btn, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-mini-btn { border-color: rgba(31, 27, 24, 0.15) !important; color: #1f1b18 !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-mini-danger:hover, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-mini-danger:hover { border-color: rgba(220, 38, 38, 0.45) !important; color: #dc2626 !important; background: rgba(220, 38, 38, 0.08) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-thumb, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-thumb { background: rgba(31, 27, 24, 0.08) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-id-chip, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-id-chip { background: rgba(31, 27, 24, 0.04) !important; border-color: rgba(31, 27, 24, 0.22) !important; color: rgba(31, 27, 24, 0.72) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-id-chip .dm-lp-id-code, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-id-chip .dm-lp-id-code { color: #1f1b18 !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-id-chip.is-copied, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-id-chip.is-copied { border-color: #16a34a !important; color: #15803d !important; background: rgba(22, 163, 74, 0.1) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-id-chip.is-copied .dm-lp-id-code, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-id-chip.is-copied .dm-lp-id-code { color: #15803d !important; }",
+              "/* DMUSIC_LP_COVER_BOX_CSS */",
+        "#dm-lp-sidebar-box { margin: 8px 6px 4px !important; padding: 8px !important; border-radius: 12px !important; border: 1px solid var(--dm-border, rgba(255,255,255,0.16)) !important; background: color-mix(in srgb, var(--dm-surface-elevated, #1a1724) 72%, var(--dm-surface, #12101a)) !important; max-height: 205px !important; flex-shrink: 0 !important; gap: 6px !important; box-sizing: border-box !important; }",
+        "#dm-lp-sidebar-box .dm-lp-sb-list { overflow-y: auto !important; overflow-x: hidden !important; display: flex !important; flex-direction: column !important; gap: 3px !important; max-height: 148px !important; padding-right: 2px !important; scrollbar-width: thin !important; scrollbar-color: var(--dm-border) transparent !important; }",
+        "#dm-lp-sidebar-box .dm-lp-sb-list::-webkit-scrollbar { width: 4px; }",
+        "#dm-lp-sidebar-box .dm-lp-sb-list::-webkit-scrollbar-thumb { background: var(--dm-border, rgba(255,255,255,0.18)); border-radius: 999px; }",
+        "#dm-lp-sidebar-box .dm-lp-sb-item, #dm-lp-modal .dm-lp-mleft .dm-lp-sb-item { display: flex !important; align-items: center !important; justify-content: flex-start !important; gap: 9px !important; width: 100% !important; padding: 5px 6px !important; border-radius: 10px !important; border: 1px solid transparent !important; flex: 0 0 auto !important; flex-shrink: 0 !important; min-height: 46px !important; box-sizing: border-box !important; text-align: left !important; }",
+        "#dm-lp-sidebar-box .dm-lp-sb-item:hover, #dm-lp-modal .dm-lp-mleft .dm-lp-sb-item:hover { background: var(--dm-surface-hover, rgba(255,255,255,0.06)) !important; border-color: var(--dm-border-subtle, rgba(255,255,255,0.1)) !important; }",
+        "#dm-lp-sidebar-box .dm-lp-sb-item.is-active, #dm-lp-modal .dm-lp-mleft .dm-lp-sb-item.is-active { background: var(--dm-accent-soft, color-mix(in srgb, var(--dm-accent, #ff2a6d) 16%, transparent)) !important; border-color: var(--dm-border, rgba(255,255,255,0.16)) !important; }",
+        ".dm-lp-sb-badge { width: 34px; height: 34px; min-width: 34px; min-height: 34px; flex: 0 0 34px; border-radius: 8px; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 14%, var(--dm-surface-elevated, rgba(255,255,255,0.06))); border: 1px solid var(--dm-border-subtle, rgba(255,255,255,0.12)); color: var(--dm-accent, #ff2a6d); aspect-ratio: 1 / 1; box-sizing: border-box; }",
+        ".dm-lp-sb-badge img, .dm-lp-sb-compact-badge img, .dm-lp-cover-inner img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }",
+        ".dm-lp-sb-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; text-align: left; }",
+        ".dm-lp-sb-meta .dm-lp-sb-name { font-size: 12.2px; font-weight: 600; line-height: 1.25; color: var(--dm-text, #f5f5f8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }",
+        ".dm-lp-sb-meta .dm-lp-sb-sub { font-size: 10.5px; line-height: 1.2; color: var(--dm-text-dim, rgba(245,245,248,0.58)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }",
+        "html.dmusic-left-collapsed #dm-lp-sidebar-box { width: 48px !important; margin: 6px auto 4px !important; padding: 3px !important; border-radius: 12px !important; border: 1px solid var(--dm-border, rgba(255,255,255,0.18)) !important; background: color-mix(in srgb, var(--dm-surface-elevated, #1a1724) 72%, var(--dm-surface, #12101a)) !important; max-height: 176px !important; align-items: center !important; flex-shrink: 0 !important; gap: 3px !important; }",
+        "html.dmusic-left-collapsed #dm-lp-sidebar-box .dm-lp-sb-compact { display: flex !important; flex-direction: column !important; align-items: center !important; gap: 3px !important; width: 100% !important; min-height: 0 !important; height: auto !important; border: none !important; background: transparent !important; padding: 0 !important; }",
+        ".dm-lp-sb-compact-btn { width: 40px; height: 24px; border-radius: 8px; flex: 0 0 24px; border: 1px solid var(--dm-border-subtle, rgba(255,255,255,0.14)); background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 14%, transparent); color: var(--dm-accent, #ff2a6d); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; transition: background-color 130ms ease, border-color 130ms ease, transform 80ms ease; }",
+        ".dm-lp-sb-compact-btn.is-empty { height: 40px; flex: 0 0 40px; }",
+        ".dm-lp-sb-compact-btn:hover { background: var(--dm-accent, #ff2a6d); border-color: var(--dm-accent, #ff2a6d); color: #fff; }",
+        ".dm-lp-sb-compact-btn:active { transform: scale(0.93); }",
+        ".dm-lp-sb-compact-list { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 3px; overflow-y: auto; overflow-x: hidden; max-height: 132px; scrollbar-width: none; }",
+        ".dm-lp-sb-compact-list::-webkit-scrollbar { width: 0; display: none; }",
+        ".dm-lp-sb-compact-item { width: 40px; height: 40px; min-height: 40px; flex: 0 0 40px; padding: 2px; border-radius: 9px; border: 1px solid transparent; background: transparent; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; transition: border-color 120ms ease, background-color 120ms ease, transform 80ms ease; }",
+        ".dm-lp-sb-compact-item:hover { background: var(--dm-surface-hover, rgba(255,255,255,0.08)); border-color: var(--dm-border-subtle, rgba(255,255,255,0.16)); }",
+        ".dm-lp-sb-compact-item.is-active { background: var(--dm-accent-soft, color-mix(in srgb, var(--dm-accent, #ff2a6d) 18%, transparent)); border-color: var(--dm-accent, #ff2a6d); }",
+        ".dm-lp-sb-compact-badge { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 7px; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 14%, var(--dm-surface-elevated, rgba(255,255,255,0.06))); border: 1px solid var(--dm-border-subtle, rgba(255,255,255,0.12)); color: var(--dm-accent, #ff2a6d); }",
+        ".dm-lp-cover-wrap { position: relative; width: 60px; height: 60px; flex: 0 0 60px; }",
+        ".dm-lp-cover-box { position: relative; width: 60px; height: 60px; padding: 0; border-radius: 12px; overflow: hidden; cursor: pointer; border: 1px solid var(--dm-border, rgba(255,255,255,0.18)); background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 12%, var(--dm-surface-elevated, rgba(255,255,255,0.06))); display: flex; align-items: center; justify-content: center; transition: border-color 140ms ease, transform 90ms ease; }",
+        ".dm-lp-cover-box:hover { border-color: var(--dm-accent, #ff2a6d); }",
+        ".dm-lp-cover-box:active { transform: scale(0.96); }",
+        ".dm-lp-cover-inner { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: var(--dm-accent, #ff2a6d); }",
+        ".dm-lp-cover-ov { position: absolute; inset: 0; background: rgba(10, 8, 14, 0.56); color: #fff; display: flex; align-items: center; justify-content: center; opacity: 0; transition: opacity 150ms ease; pointer-events: none; }",
+        ".dm-lp-cover-box:hover .dm-lp-cover-ov { opacity: 1; }",
+        ".dm-lp-cover-clear { position: absolute; top: -5px; right: -5px; width: 18px; height: 18px; padding: 0; border-radius: 999px; border: 1px solid rgba(255,255,255,0.22); background: #231e2c; color: #f5f5f8; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease; z-index: 2; }",
+        ".dm-lp-cover-clear:hover { background: #dc2626; border-color: #dc2626; color: #fff; }",
+        ".dm-lp-head-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }",
+        ".dm-lp-head-subrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }",
+        ".dm-lp-cover-link { padding: 0; border: none; background: transparent; color: var(--dm-accent, #ff2a6d); font-size: 11px; font-weight: 600; cursor: pointer; font-family: inherit; }",
+        ".dm-lp-cover-link:hover { text-decoration: underline; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-sidebar-box, body[data-dmusic-theme='light'] #dm-lp-sidebar-box { background: rgba(31, 27, 24, 0.04) !important; border-color: rgba(31, 27, 24, 0.14) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-sb-meta .dm-lp-sb-name, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-sb-meta .dm-lp-sb-name { color: #1f1b18 !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-sb-meta .dm-lp-sb-sub, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-sb-meta .dm-lp-sb-sub { color: rgba(31, 27, 24, 0.62) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-cover-box, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-cover-box { border-color: rgba(31, 27, 24, 0.16) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-cover-clear, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-cover-clear { background: #1f1b18 !important; color: #fff !important; border-color: #faf6f0 !important; }",
+        "/* DMUSIC_LP_ROUND2_CSS */",
+        "#dm-lp-modal .dm-lp-mhead { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 12px !important; flex-wrap: nowrap !important; min-height: 58px !important; box-sizing: border-box !important; }",
+        "#dm-lp-modal .dm-lp-mhead > .dm-lp-row { display: inline-flex !important; align-items: center !important; flex-wrap: nowrap !important; gap: 8px !important; flex: 0 0 auto !important; min-width: 0 !important; }",
+        "#dm-lp-modal .dm-lp-mtitle { font-family: 'Roboto', 'YouTube Sans', -apple-system, sans-serif !important; font-size: 15px !important; font-weight: 700 !important; letter-spacing: -0.015em !important; white-space: nowrap !important; text-shadow: none !important; -webkit-text-stroke: 0 !important; }",
+        "#dm-lp-modal .dm-lp-mhead .dm-lp-btn { display: inline-flex !important; align-items: center !important; justify-content: center !important; gap: 6px !important; height: 32px !important; width: auto !important; min-width: max-content !important; padding: 0 12px !important; flex: 0 0 auto !important; overflow: visible !important; white-space: nowrap !important; box-sizing: border-box !important; }",
+        "#dm-lp-modal .dm-lp-mhead .dm-lp-btn.dm-lp-btn-icon { width: 32px !important; min-width: 32px !important; padding: 0 !important; }",
+        "#dm-lp-modal .dm-lp-mhead .dm-lp-btn > span { display: inline-block !important; width: auto !important; height: auto !important; opacity: 1 !important; visibility: visible !important; font-size: 12px !important; font-weight: 600 !important; line-height: 1 !important; white-space: nowrap !important; color: inherit !important; overflow: visible !important; flex: 0 0 auto !important; }",
+        "#dm-lp-modal .dm-lp-mhead .dm-lp-btn > svg { display: block !important; width: 14px !important; height: 14px !important; min-width: 14px !important; min-height: 14px !important; flex: 0 0 14px !important; fill: none !important; stroke: currentColor !important; stroke-width: 2 !important; }",
+        "#dm-lp-modal .dm-lp-mhead .dm-lp-btn > svg * { fill: none !important; stroke: currentColor !important; }",
+        "html.dmusic-left-collapsed #dm-lp-sidebar-box { max-height: 148px !important; padding: 3px !important; gap: 0 !important; }",
+        "html.dmusic-left-collapsed #dm-lp-sidebar-box .dm-lp-sb-compact { gap: 0 !important; }",
+        "html.dmusic-left-collapsed #dm-lp-sidebar-box .dm-lp-sb-compact-btn:not(.is-empty) { display: none !important; }",
+        "html.dmusic-left-collapsed #dm-lp-sidebar-box .dm-lp-sb-compact-list { max-height: 138px !important; }",
+        ".dm-lp-create-card { display: flex; flex-direction: column; gap: 7px; padding: 8px; border-radius: 11px; border: 1px solid var(--dm-border-subtle, rgba(255,255,255,0.12)); background: color-mix(in srgb, var(--dm-surface-elevated, rgba(255,255,255,0.04)) 80%, transparent); box-sizing: border-box; }",
+        ".dm-lp-create-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border-radius: 8px; background: var(--dm-bg, rgba(0,0,0,0.28)); border: 1px solid var(--dm-border-subtle, rgba(255,255,255,0.08)); }",
+        ".dm-lp-create-tab { height: 26px; border: none; border-radius: 6px; background: transparent; color: var(--dm-text-dim, rgba(245,245,248,0.65)); font-family: inherit; font-size: 11px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 0 6px; white-space: nowrap; transition: background-color 130ms ease, color 130ms ease; }",
+        ".dm-lp-create-tab:hover { color: var(--dm-text, #f5f5f8); }",
+        ".dm-lp-create-tab.is-active { background: var(--dm-surface-elevated, rgba(255,255,255,0.14)); color: var(--dm-text, #f5f5f8); box-shadow: 0 1px 3px rgba(0,0,0,0.22); }",
+        ".dm-lp-create-input-code { font-family: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Consolas, monospace !important; font-size: 11.5px !important; letter-spacing: 0.03em; }",
+        ".dm-lp-create-hint { font-size: 10.2px; line-height: 1.35; color: var(--dm-text-dim, rgba(245,245,248,0.56)); padding: 0 2px; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-create-card, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-create-card { background: rgba(31, 27, 24, 0.035) !important; border-color: rgba(31, 27, 24, 0.12) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-create-tabs, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-create-tabs { background: rgba(31, 27, 24, 0.06) !important; border-color: rgba(31, 27, 24, 0.08) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-create-tab, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-create-tab { color: rgba(31, 27, 24, 0.62) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-create-tab.is-active, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-create-tab.is-active { background: #ffffff !important; color: #1f1b18 !important; box-shadow: 0 1px 4px rgba(31, 27, 24, 0.12) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-modal .dm-lp-create-hint, body[data-dmusic-theme='light'] #dm-lp-modal .dm-lp-create-hint { color: rgba(31, 27, 24, 0.56) !important; }",
+].join("\n");
       (document.head || document.documentElement).appendChild(st);
     }
 
@@ -18335,8 +19512,80 @@
       return { parent: panel, after: null };
     }
 
+    /* DMUSIC_LP_DBLCLICK_HDR_FIX */
+    var lpSingleClickTimer = 0;
+
+    function handleLocalPlaylistDblClick(pl) {
+      clearTimeout(lpSingleClickTimer);
+      if (!pl) return;
+      selectedId = pl.id;
+      if (!Array.isArray(pl.tracks) || !pl.tracks.length) {
+        openModal(pl.id);
+        flashStatus('"' + pl.name + '" has no tracks yet.');
+        return;
+      }
+      playPlaylist(pl.id, 0, false);
+    }
+
+    function makeLpHeaderBtn(iconName, labelText, titleText, onClick) {
+      const btn = el("button", "dm-lp-btn dm-lp-btn-hdr");
+      btn.type = "button";
+      btn.title = titleText;
+      btn.setAttribute("aria-label", labelText);
+      btn.setAttribute("data-dm-lp-hdr", iconName);
+      btn.style.display = "inline-flex";
+      btn.style.alignItems = "center";
+      btn.style.justifyContent = "center";
+      btn.style.gap = "6px";
+      btn.style.height = "32px";
+      btn.style.width = "auto";
+      btn.style.minWidth = "max-content";
+      btn.style.padding = "0 12px";
+      btn.style.flex = "0 0 auto";
+      btn.style.whiteSpace = "nowrap";
+      btn.style.overflow = "visible";
+
+      const icon = lpIcon(iconName, 14);
+      icon.style.width = "14px";
+      icon.style.height = "14px";
+      icon.style.minWidth = "14px";
+      icon.style.minHeight = "14px";
+      icon.style.display = "block";
+      icon.style.flex = "0 0 14px";
+      icon.style.fill = "none";
+      icon.style.stroke = "currentColor";
+      icon.style.strokeWidth = "2";
+      const nodes = icon.querySelectorAll("path, polyline, line, rect, circle, polygon");
+      for (let i = 0; i < nodes.length; i++) {
+        nodes[i].setAttribute("fill", "none");
+        nodes[i].setAttribute("stroke", "currentColor");
+        nodes[i].setAttribute("stroke-width", "2");
+        nodes[i].setAttribute("vector-effect", "non-scaling-stroke");
+      }
+
+      const lbl = el("span", "dm-lp-hdr-label", labelText);
+      lbl.style.display = "inline-block";
+      lbl.style.width = "auto";
+      lbl.style.height = "auto";
+      lbl.style.opacity = "1";
+      lbl.style.visibility = "visible";
+      lbl.style.fontSize = "12px";
+      lbl.style.fontWeight = "600";
+      lbl.style.lineHeight = "1";
+      lbl.style.whiteSpace = "nowrap";
+      lbl.style.overflow = "visible";
+      lbl.style.textShadow = "none";
+      lbl.style.flex = "0 0 auto";
+
+      btn.appendChild(icon);
+      btn.appendChild(lbl);
+      btn.onclick = onClick;
+      return btn;
+    }
+
     function renderSidebarSection() {
       injectStyles();
+      injectCleanUiStyles();
       const host = findSidebarHost();
       if (!host) return;
 
@@ -18355,10 +19604,41 @@
 
       box.textContent = "";
 
-      const compact = el("button", "dm-lp-sb-compact", "♫");
-      compact.type = "button";
-      compact.title = "Local Playlists (" + store.playlists.length + ")";
-      compact.onclick = () => openModal(selectedId);
+      const compact = el("div", "dm-lp-sb-compact");
+      if (!store.playlists.length) {
+        const compactBtn = el("button", "dm-lp-sb-compact-btn is-empty");
+        compactBtn.type = "button";
+        compactBtn.title = "Local Playlists (0)";
+        compactBtn.appendChild(lpIcon("music", 17));
+        compactBtn.onclick = () => openModal(selectedId);
+        compact.appendChild(compactBtn);
+      } else {
+        const cList = el("div", "dm-lp-sb-compact-list");
+        store.playlists.forEach((pl) => {
+          const isAct = activeQueue && activeQueue.playlistId === pl.id && isQueueActive();
+          const cRow = el("button", "dm-lp-sb-compact-item" + (isAct ? " is-active" : ""));
+          cRow.type = "button";
+          cRow.title = pl.name + " \u2014 " + pl.tracks.length + (pl.tracks.length === 1 ? " track" : " tracks") + " (Double-click to play)";
+          cRow.appendChild(buildCoverBadge(pl, "dm-lp-sb-compact-badge", 14));
+          cRow.onclick = (ev) => {
+            if (ev && ev.detail >= 2) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              handleLocalPlaylistDblClick(pl);
+              return;
+            }
+            clearTimeout(lpSingleClickTimer);
+            lpSingleClickTimer = setTimeout(() => openModal(pl.id), 250);
+          };
+          cRow.ondblclick = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            handleLocalPlaylistDblClick(pl);
+          };
+          cList.appendChild(cRow);
+        });
+        compact.appendChild(cList);
+      }
       box.appendChild(compact);
 
       const full = el("div", "dm-lp-sb-full");
@@ -18375,7 +19655,8 @@
       );
       title.onclick = () => openModal(selectedId);
 
-      const addBtn = el("button", "dm-lp-sb-add", "+");
+      const addBtn = el("button", "dm-lp-sb-add");
+      addBtn.appendChild(lpIcon("plus", 13));
       addBtn.type = "button";
       addBtn.title = "Create Local Playlist";
       addBtn.onclick = () => {
@@ -18407,37 +19688,33 @@
                 : ""),
           );
           row.type = "button";
-          row.appendChild(el("span", "dm-lp-sb-name", pl.name));
-          row.appendChild(
-            el("span", "dm-lp-sb-count", String(pl.tracks.length)),
-          );
-          row.onclick = () => openModal(pl.id);
+          row.appendChild(buildCoverBadge(pl, "dm-lp-sb-badge", 15));
+          const meta = el("div", "dm-lp-sb-meta");
+          meta.appendChild(el("span", "dm-lp-sb-name", pl.name));
+          meta.appendChild(el("span", "dm-lp-sb-sub", pl.tracks.length + (pl.tracks.length === 1 ? " track" : " tracks")));
+          row.appendChild(meta);
+          row.title = pl.name + " \u2014 " + pl.tracks.length + (pl.tracks.length === 1 ? " track" : " tracks") + " (Double-click to play)";
+          row.onclick = (ev) => {
+            if (ev && ev.detail >= 2) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              handleLocalPlaylistDblClick(pl);
+              return;
+            }
+            clearTimeout(lpSingleClickTimer);
+            lpSingleClickTimer = setTimeout(() => openModal(pl.id), 250);
+          };
+          row.ondblclick = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            handleLocalPlaylistDblClick(pl);
+          };
           list.appendChild(row);
         });
       }
       full.appendChild(list);
 
-      if (isQueueActive()) {
-        const pl = getPlaylist(activeQueue.playlistId);
-        if (pl) {
-          const qbar = el("div", "dm-lp-sb-queue");
-          const qlabel = el("span", "dm-lp-sb-name", "Playing: " + pl.name);
-          const ctrls = el("div", "dm-lp-row");
-          const prevB = el("button", "dm-lp-mini-btn", "‹");
-          prevB.onclick = () => stepQueue(-1);
-          const nextB = el("button", "dm-lp-mini-btn", "›");
-          nextB.onclick = () => stepQueue(1);
-          const stopB = el("button", "dm-lp-mini-btn", "×");
-          stopB.title = "Stop local queue";
-          stopB.onclick = () => writeQueue(null);
-          ctrls.appendChild(prevB);
-          ctrls.appendChild(nextB);
-          ctrls.appendChild(stopB);
-          qbar.appendChild(qlabel);
-          qbar.appendChild(ctrls);
-          full.appendChild(qbar);
-        }
-      }
+      /* DMUSIC_LP_QUEUE_BAR_REMOVED */
 
       box.appendChild(full);
     }
@@ -18456,6 +19733,12 @@
       pendingDeleteId = null;
       editingNameId = null;
       showAddLinkInline = false;
+      copiedShareId = null;
+      createMode = "new";
+      createDraft = "";
+      createCodeDraft = "";
+      shouldFocusCreate = false;
+      clearTimeout(copiedTimer);
       const bd = document.getElementById("dm-lp-modal-backdrop");
       if (bd) bd.remove();
     }
@@ -18478,17 +19761,19 @@
 
       const mhead = el("div", "dm-lp-mhead");
       const hLeft = el("div", "dm-lp-row");
-      hLeft.appendChild(el("strong", null, "Local Playlists"));
+      const mTitleEl = el("strong", "dm-lp-mtitle", "Local Playlists");
+      mTitleEl.style.textShadow = "none";
+      mTitleEl.style.webkitTextStroke = "0";
+      mTitleEl.style.filter = "none";
+      hLeft.appendChild(mTitleEl);
       hLeft.appendChild(el("span", "dm-lp-badge", "SAVED ON THIS PC"));
       const hRight = el("div", "dm-lp-row");
-      const expBtn = el("button", "dm-lp-btn", "Export JSON");
-      expBtn.onclick = exportPlaylists;
-      const impBtn = el("button", "dm-lp-btn", "Import JSON");
-      impBtn.onclick = triggerImport;
-      const closeBtn = el("button", "dm-lp-btn", "×");
+      const closeBtn = el("button", "dm-lp-btn dm-lp-btn-icon");
+      closeBtn.type = "button";
+      closeBtn.title = "Close";
+      closeBtn.setAttribute("aria-label", "Close");
+      closeBtn.appendChild(lpIcon("x", 15));
       closeBtn.onclick = closeModal;
-      hRight.appendChild(expBtn);
-      hRight.appendChild(impBtn);
       hRight.appendChild(closeBtn);
       mhead.appendChild(hLeft);
       mhead.appendChild(hRight);
@@ -18498,38 +19783,97 @@
 
       // LEFT: daftar playlist + create
       const mleft = el("div", "dm-lp-mleft");
-      const newBtn = el(
-        "button",
-        "dm-lp-btn dm-lp-btn-accent",
-        "+ New Playlist",
-      );
+      const newBtn = el("button", "dm-lp-btn dm-lp-btn-accent");
+      newBtn.type = "button";
+      newBtn.appendChild(lpIcon("plus", 14));
+      newBtn.appendChild(el("span", null, "New Playlist"));
       newBtn.onclick = () => {
         showCreateInline = !showCreateInline;
+        if (showCreateInline) shouldFocusCreate = true;
         renderModal();
       };
       mleft.appendChild(newBtn);
 
       if (showCreateInline) {
-        const box = el("div");
-        box.style.display = "flex";
-        box.style.flexDirection = "column";
-        box.style.gap = "6px";
-        const inp = el("input", "dm-lp-input");
-        inp.placeholder = "Playlist name...";
-        const ok = el("button", "dm-lp-btn dm-lp-btn-accent", "Create");
-        const submit = () => {
-          const created = createPlaylist(inp.value);
-          if (created) showCreateInline = false;
+        const box = el("div", "dm-lp-create-card");
+        const tabs = el("div", "dm-lp-create-tabs");
+        const tabNew = el("button", "dm-lp-create-tab" + (createMode === "new" ? " is-active" : ""), "Create New");
+        tabNew.type = "button";
+        tabNew.onclick = () => {
+          if (createMode === "new") return;
+          createMode = "new";
+          shouldFocusCreate = true;
           renderModal();
         };
-        ok.onclick = submit;
-        inp.onkeydown = (e) => {
-          if (e.key === "Enter") submit();
+        const tabCode = el("button", "dm-lp-create-tab" + (createMode === "code" ? " is-active" : ""));
+        tabCode.type = "button";
+        tabCode.appendChild(lpIcon("hash", 11));
+        tabCode.appendChild(el("span", null, "By Code"));
+        tabCode.onclick = () => {
+          if (createMode === "code") return;
+          createMode = "code";
+          shouldFocusCreate = true;
+          renderModal();
         };
-        box.appendChild(inp);
-        box.appendChild(ok);
+        tabs.appendChild(tabNew);
+        tabs.appendChild(tabCode);
+        box.appendChild(tabs);
+
+        if (createMode === "new") {
+          const inp = el("input", "dm-lp-input");
+          inp.placeholder = "Playlist name...";
+          inp.value = createDraft;
+          inp.oninput = () => { createDraft = inp.value; };
+          const ok = el("button", "dm-lp-btn dm-lp-btn-accent", "Create");
+          ok.type = "button";
+          const submit = () => {
+            const created = createPlaylist(inp.value);
+            if (created) {
+              showCreateInline = false;
+              createDraft = "";
+              shouldFocusCreate = false;
+            }
+            renderModal();
+          };
+          ok.onclick = submit;
+          inp.onkeydown = (e) => {
+            if (e.key === "Enter") submit();
+          };
+          box.appendChild(inp);
+          box.appendChild(ok);
+          if (shouldFocusCreate) {
+            shouldFocusCreate = false;
+            setTimeout(() => inp.focus(), 20);
+          }
+        } else {
+          const codeInp = el("input", "dm-lp-input dm-lp-create-input-code");
+          codeInp.placeholder = "DM-XXXX-XXXX or share code...";
+          codeInp.value = createCodeDraft;
+          codeInp.oninput = () => { createCodeDraft = codeInp.value; };
+          const addByCodeBtn = el("button", "dm-lp-btn dm-lp-btn-accent");
+          addByCodeBtn.type = "button";
+          addByCodeBtn.appendChild(lpIcon("plus", 13));
+          addByCodeBtn.appendChild(el("span", null, "Add by Code"));
+          const submitCode = () => {
+            const okCode = importPlaylistByCode(codeInp.value);
+            if (okCode) {
+              renderModal();
+            }
+          };
+          addByCodeBtn.onclick = submitCode;
+          codeInp.onkeydown = (e) => {
+            if (e.key === "Enter") submitCode();
+          };
+          const hint = el("div", "dm-lp-create-hint", "Paste a local ID (DM-XXXX-XXXX) or a DMP1: share code.");
+          box.appendChild(codeInp);
+          box.appendChild(addByCodeBtn);
+          box.appendChild(hint);
+          if (shouldFocusCreate) {
+            shouldFocusCreate = false;
+            setTimeout(() => codeInp.focus(), 20);
+          }
+        }
         mleft.appendChild(box);
-        setTimeout(() => inp.focus(), 20);
       }
 
       store.playlists.forEach((pl) => {
@@ -18538,10 +19882,11 @@
           "dm-lp-sb-item" + (pl.id === selectedId ? " is-active" : ""),
         );
         item.type = "button";
-        item.appendChild(el("span", "dm-lp-sb-name", pl.name));
-        item.appendChild(
-          el("span", "dm-lp-sb-count", String(pl.tracks.length)),
-        );
+        item.appendChild(buildCoverBadge(pl, "dm-lp-sb-badge", 15));
+        const mMeta = el("div", "dm-lp-sb-meta");
+        mMeta.appendChild(el("span", "dm-lp-sb-name", pl.name));
+        mMeta.appendChild(el("span", "dm-lp-sb-sub", pl.tracks.length + (pl.tracks.length === 1 ? " track" : " tracks")));
+        item.appendChild(mMeta);
         item.onclick = () => {
           selectedId = pl.id;
           pendingDeleteId = null;
@@ -18600,29 +19945,66 @@
           topRow.appendChild(wrap);
           setTimeout(() => inp.focus(), 20);
         } else {
+          topRow.style.alignItems = "center";
           const tWrap = el("div", "dm-lp-row");
-          const heading = el("strong", null, pl.name);
-          heading.style.fontSize = "17px";
-          tWrap.appendChild(heading);
-          tWrap.appendChild(
+          tWrap.style.flexWrap = "nowrap";
+          tWrap.style.gap = "12px";
+          tWrap.style.minWidth = "0";
+          tWrap.style.flex = "1";
+          const cWrap = el("div", "dm-lp-cover-wrap");
+          const cBox = el("button", "dm-lp-cover-box");
+          cBox.type = "button";
+          cBox.title = safeCover(pl.cover) ? "Change playlist cover" : "Upload playlist cover";
+          cBox.appendChild(buildCoverBadge(pl, "dm-lp-cover-inner", 22));
+          const cOv = el("div", "dm-lp-cover-ov");
+          cOv.appendChild(lpIcon("camera", 18));
+          cBox.appendChild(cOv);
+          cBox.onclick = () => pickPlaylistCover(pl.id);
+          cWrap.appendChild(cBox);
+          if (safeCover(pl.cover)) {
+            const clrBtn = el("button", "dm-lp-cover-clear");
+            clrBtn.type = "button";
+            clrBtn.title = "Remove custom cover";
+            clrBtn.appendChild(lpIcon("x", 10));
+            clrBtn.onclick = (e) => {
+              e.stopPropagation();
+              removePlaylistCover(pl.id);
+            };
+            cWrap.appendChild(clrBtn);
+          }
+          const hMeta = el("div", "dm-lp-head-meta");
+          const heading = el("strong", "dm-lp-heading", pl.name);
+          heading.style.whiteSpace = "nowrap";
+          heading.style.overflow = "hidden";
+          heading.style.textOverflow = "ellipsis";
+          const subRow = el("div", "dm-lp-head-subrow");
+          subRow.appendChild(
             el("span", "dm-lp-sb-count", pl.tracks.length + (pl.tracks.length === 1 ? " track" : " tracks")),
           );
+          const cLink = el("button", "dm-lp-cover-link", safeCover(pl.cover) ? "Change cover" : "Add cover");
+          cLink.type = "button";
+          cLink.onclick = () => pickPlaylistCover(pl.id);
+          subRow.appendChild(cLink);
+          hMeta.appendChild(heading);
+          hMeta.appendChild(subRow);
+          tWrap.appendChild(cWrap);
+          tWrap.appendChild(hMeta);
           topRow.appendChild(tWrap);
         }
 
         const rActions = el("div", "dm-lp-row");
-        const renB = el("button", "dm-lp-btn", "Rename");
+        const renB = el("button", "dm-lp-btn");
+        renB.appendChild(lpIcon("pencil", 13));
+        renB.appendChild(el("span", null, "Rename"));
         renB.onclick = () => {
           editingNameId = pl.id;
           renderModal();
         };
         rActions.appendChild(renB);
         if (pendingDeleteId === pl.id) {
-          const confB = el(
-            "button",
-            "dm-lp-btn dm-lp-btn-accent",
-            "Confirm Delete",
-          );
+          const confB = el("button", "dm-lp-btn dm-lp-btn-accent");
+          confB.appendChild(lpIcon("check", 13));
+          confB.appendChild(el("span", null, "Confirm Delete"));
           confB.onclick = () => deletePlaylist(pl.id);
           const cancB = el("button", "dm-lp-btn", "Cancel");
           cancB.onclick = () => {
@@ -18632,7 +20014,9 @@
           rActions.appendChild(confB);
           rActions.appendChild(cancB);
         } else {
-          const delB = el("button", "dm-lp-btn", "Delete");
+          const delB = el("button", "dm-lp-btn dm-lp-btn-danger");
+          delB.appendChild(lpIcon("trash", 13));
+          delB.appendChild(el("span", null, "Delete"));
           delB.onclick = () => {
             pendingDeleteId = pl.id;
             renderModal();
@@ -18643,93 +20027,63 @@
         mright.appendChild(topRow);
 
         const ctrlRow = el("div", "dm-lp-row");
-        const playB = el("button", "dm-lp-btn dm-lp-btn-accent", "▶ Play All");
+        ctrlRow.style.width = "100%";
+        const playB = el("button", "dm-lp-btn dm-lp-btn-accent");
+        playB.appendChild(lpIcon("play", 12));
+        playB.appendChild(el("span", null, "Play All"));
         playB.onclick = () => playPlaylist(pl.id, 0, false);
-        const shufB = el("button", "dm-lp-btn", "⇄ Shuffle");
+
+        const shufB = el("button", "dm-lp-btn");
+        shufB.appendChild(lpIcon("shuffle", 13));
+        shufB.appendChild(el("span", null, "Shuffle"));
         shufB.onclick = () => playPlaylist(pl.id, null, true);
-        const addCurB = el("button", "dm-lp-btn", "+ Current Track");
+
+        const addCurB = el("button", "dm-lp-btn");
+        addCurB.appendChild(lpIcon("plus", 13));
+        addCurB.appendChild(el("span", null, "Current Track"));
         addCurB.onclick = () => {
           const cur = getCurrentTrack();
           if (!cur) {
-            flashStatus(
-              "Play a track first, or use + Link / ID.",
-            );
+            flashStatus("Play a track first, then click Current Track.");
             return;
           }
           addTrack(pl.id, cur, false);
         };
-        const addLinkB = el("button", "dm-lp-btn", "+ Link / ID");
-        addLinkB.onclick = () => {
-          showAddLinkInline = !showAddLinkInline;
-          renderModal();
+
+        if (!isValidShareId(pl.shareId)) {
+          const used = new Set(store.playlists.map((x) => x && x.shareId).filter(Boolean));
+          pl.shareId = makeShareId(used);
+        }
+        const shareId = pl.shareId;
+        const isCopied = copiedShareId === shareId;
+        const idBtn = el("button", "dm-lp-id-chip" + (isCopied ? " is-copied" : ""));
+        idBtn.type = "button";
+        idBtn.title = "Copy unique Playlist ID (" + shareId + ") to share";
+        idBtn.appendChild(lpIcon("hash", 12));
+        idBtn.appendChild(el("span", "dm-lp-id-label", "ID"));
+        idBtn.appendChild(el("span", "dm-lp-id-code", shareId));
+        idBtn.appendChild(lpIcon(isCopied ? "check" : "copy", 12));
+        idBtn.onclick = () => {
+          copyTextToClipboard(shareId).then((ok) => {
+            if (ok) {
+              copiedShareId = shareId;
+              clearTimeout(copiedTimer);
+              copiedTimer = setTimeout(() => {
+                copiedShareId = null;
+                if (modalOpen) renderModal();
+              }, 1800);
+              flashStatus("Playlist ID copied: " + shareId);
+            } else {
+              flashStatus("Playlist ID: " + shareId);
+            }
+          });
         };
+
         ctrlRow.appendChild(playB);
         ctrlRow.appendChild(shufB);
         ctrlRow.appendChild(addCurB);
-        ctrlRow.appendChild(addLinkB);
+        ctrlRow.appendChild(idBtn);
         mright.appendChild(ctrlRow);
-
-        if (showAddLinkInline) {
-          const form = el("div");
-          form.style.display = "grid";
-          form.style.gridTemplateColumns = "1.4fr 1fr 1fr auto";
-          form.style.gap = "6px";
-          const urlInp = el("input", "dm-lp-input");
-          urlInp.placeholder = "YouTube Music URL or Video ID...";
-          const titleInp = el("input", "dm-lp-input");
-          titleInp.placeholder = "Title (optional)";
-          const artistInp = el("input", "dm-lp-input");
-          artistInp.placeholder = "Artist (optional)";
-          const saveTrackB = el(
-            "button",
-            "dm-lp-btn dm-lp-btn-accent",
-            "Add",
-          );
-          saveTrackB.onclick = async () => {
-            const vid = extractVideoId(urlInp.value);
-            if (!vid) {
-              flashStatus("Invalid YouTube URL or Video ID.");
-              return;
-            }
-            let tName = titleInp.value.trim();
-            let aName = artistInp.value.trim();
-            if (!tName) {
-              try {
-                const res = await fetch(
-                  "https://www.youtube.com/oembed?url=" +
-                    encodeURIComponent(
-                      "https://www.youtube.com/watch?v=" + vid,
-                    ) +
-                    "&format=json",
-                );
-                if (res.ok) {
-                  const meta = await res.json();
-                  if (meta && meta.title) tName = meta.title;
-                  if (!aName && meta && meta.author_name)
-                    aName = meta.author_name;
-                }
-              } catch (_) {}
-            }
-            addTrack(
-              pl.id,
-              {
-                videoId: vid,
-                title: tName || "YouTube Track (" + vid + ")",
-                artist: aName || "YouTube Music",
-                thumbnail: "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg",
-              },
-              false,
-            );
-            urlInp.value = "";
-            titleInp.value = "";
-            artistInp.value = "";
-          };
-          form.appendChild(urlInp);
-          form.appendChild(titleInp);
-          form.appendChild(artistInp);
-          form.appendChild(saveTrackB);
-          mright.appendChild(form);
-        }
 
         mright.appendChild(status);
 
@@ -18762,19 +20116,29 @@
               el(
                 "div",
                 "dm-lp-tartist",
-                tr.artist + (tr.duration ? " • " + tr.duration : ""),
+                tr.artist + (tr.duration ? " \u00b7 " + tr.duration : ""),
               ),
             );
             info.onclick = () => playPlaylist(pl.id, idx, false);
 
             const btns = el("div", "dm-lp-row");
-            const pB = el("button", "dm-lp-mini-btn", "▶");
+            const pB = el("button", "dm-lp-mini-btn");
+            pB.title = "Play track";
+            pB.appendChild(lpIcon("play", 11));
             pB.onclick = () => playPlaylist(pl.id, idx, false);
-            const upB = el("button", "dm-lp-mini-btn", "↑");
+            const upB = el("button", "dm-lp-mini-btn");
+            upB.title = "Move up";
+            upB.disabled = idx === 0;
+            upB.appendChild(lpIcon("arrowUp", 13));
             upB.onclick = () => moveTrack(pl.id, idx, -1);
-            const dnB = el("button", "dm-lp-mini-btn", "↓");
+            const dnB = el("button", "dm-lp-mini-btn");
+            dnB.title = "Move down";
+            dnB.disabled = idx === pl.tracks.length - 1;
+            dnB.appendChild(lpIcon("arrowDown", 13));
             dnB.onclick = () => moveTrack(pl.id, idx, 1);
-            const rmB = el("button", "dm-lp-mini-btn", "×");
+            const rmB = el("button", "dm-lp-mini-btn dm-lp-mini-danger");
+            rmB.title = "Remove track";
+            rmB.appendChild(lpIcon("x", 13));
             rmB.onclick = () => removeTrack(pl.id, idx);
             btns.appendChild(pB);
             btns.appendChild(upB);
@@ -18801,10 +20165,1575 @@
       if (pop) pop.remove();
     }
 
+    /* DMUSIC_LP_CLEAN_UI_V1 */
+    function makePopIcon(name, size) {
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      const sz = String(size || 14);
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("width", sz);
+      svg.setAttribute("height", sz);
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "2");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.style.width = sz + "px";
+      svg.style.height = sz + "px";
+      svg.style.minWidth = sz + "px";
+      svg.style.flex = "0 0 " + sz + "px";
+      svg.style.display = "block";
+      const defs = {
+        x: [["line", { x1: "18", y1: "6", x2: "6", y2: "18" }], ["line", { x1: "6", y1: "6", x2: "18", y2: "18" }]],
+        check: [["polyline", { points: "20 6 9 17 4 12" }]],
+        plus: [["line", { x1: "12", y1: "5", x2: "12", y2: "19" }], ["line", { x1: "5", y1: "12", x2: "19", y2: "12" }]],
+        globe: [["circle", { cx: "12", cy: "12", r: "10" }], ["line", { x1: "2", y1: "12", x2: "22", y2: "12" }], ["path", { d: "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" }]],
+        chevRight: [["polyline", { points: "9 18 15 12 9 6" }]],
+        music: [["path", { d: "M9 18V5l12-2v13" }], ["circle", { cx: "6", cy: "18", r: "3" }], ["circle", { cx: "18", cy: "16", r: "3" }]],
+        heart: [["path", { d: "M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" }]],
+        settings: [["line", { x1: "4", y1: "6", x2: "20", y2: "6" }], ["line", { x1: "4", y1: "12", x2: "20", y2: "12" }], ["line", { x1: "4", y1: "18", x2: "14", y2: "18" }]],
+      };
+      const list = defs[name] || defs.music;
+      for (let i = 0; i < list.length; i++) {
+        const n = document.createElementNS(ns, list[i][0]);
+        const attrs = list[i][1];
+        const keys = Object.keys(attrs);
+        for (let k = 0; k < keys.length; k++) n.setAttribute(keys[k], attrs[keys[k]]);
+        svg.appendChild(n);
+      }
+      return svg;
+    }
+
+        function injectOnlinePlaylistThemeStyles() {
+      const id = "dm-online-pl-theme-styles";
+      let st = document.getElementById(id);
+      if (!st) {
+        st = document.createElement("style");
+        st.id = id;
+        (document.head || document.documentElement).appendChild(st);
+      }
+      st.textContent = [
+        "/* DMUSIC_ONLINE_PL_THEME_V6 */",
+        "",
+        "/* === 1. ONLINE PLAYLIST PREVIEW PAGE === */",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] {",
+        "  --ytmusic-divider: var(--dm-border-subtle);",
+        "  --yt-spec-text-primary: var(--dm-text);",
+        "  --yt-spec-text-secondary: var(--dm-text-muted);",
+        "  --yt-spec-call-to-action: var(--dm-accent);",
+        "  --yt-spec-10-percent-layer: var(--dm-border-subtle);",
+        "  --yt-spec-outline: var(--dm-border-subtle);",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] #background,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] .immersive-background,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] > #background-gradient {",
+        "  opacity: 0.16 !important;",
+        "  filter: blur(42px) saturate(1.2) !important;",
+        "  pointer-events: none !important;",
+        "}",
+        "html[data-dmusic-theme='light'] ytmusic-browse-response[page-type*=\"PLAYLIST\"] #background,",
+        "html[data-dmusic-theme='light'] ytmusic-browse-response[page-type*=\"PLAYLIST\"] .immersive-background,",
+        "body[data-dmusic-theme='light'] ytmusic-browse-response[page-type*=\"PLAYLIST\"] #background {",
+        "  opacity: 0.06 !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-two-column-browse-results-renderer {",
+        "  display: grid !important;",
+        "  grid-template-columns: 288px minmax(0, 1fr) !important;",
+        "  gap: 20px !important;",
+        "  width: 100% !important;",
+        "  max-width: 100% !important;",
+        "  padding: 0 18px 72px 0 !important;",
+        "  margin: 0 !important;",
+        "  box-sizing: border-box !important;",
+        "  align-items: start !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-two-column-browse-results-renderer #primary {",
+        "  grid-column: 1 !important;",
+        "  grid-row: 1 !important;",
+        "  width: 100% !important;",
+        "  min-width: 0 !important;",
+        "  max-width: 288px !important;",
+        "  margin: 0 !important;",
+        "  padding: 0 !important;",
+        "  box-sizing: border-box !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-two-column-browse-results-renderer #secondary {",
+        "  grid-column: 2 !important;",
+        "  grid-row: 1 !important;",
+        "  width: 100% !important;",
+        "  min-width: 0 !important;",
+        "  max-width: 100% !important;",
+        "  margin: 0 !important;",
+        "  padding: 0 0 14px 0 !important;",
+        "  box-sizing: border-box !important;",
+        "  overflow: hidden !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-two-column-browse-results-renderer #secondary ytmusic-section-list-renderer,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-two-column-browse-results-renderer #secondary ytmusic-playlist-shelf-renderer,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-two-column-browse-results-renderer #secondary #contents,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-two-column-browse-results-renderer #secondary ytmusic-responsive-list-item-renderer {",
+        "  width: 100% !important;",
+        "  max-width: 100% !important;",
+        "  min-width: 0 !important;",
+        "  box-sizing: border-box !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer .flex-columns {",
+        "  min-width: 0 !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer .fixed-columns {",
+        "  flex: 0 0 auto !important;",
+        "  margin-left: 12px !important;",
+        "  text-align: right !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-editable-playlist-detail-header-renderer {",
+        "  background: transparent !important;",
+        "  border: none !important;",
+        "  box-shadow: none !important;",
+        "  padding: 0 !important;",
+        "  margin: 0 !important;",
+        "  width: 100% !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer {",
+        "  position: relative !important;",
+        "  box-sizing: border-box !important;",
+        "  width: 100% !important;",
+        "  padding: 18px !important;",
+        "  border-radius: 20px !important;",
+        "  background:",
+        "    radial-gradient(ellipse 90% 48% at 50% 0%, var(--dm-accent-soft) 0%, transparent 72%),",
+        "    var(--dm-surface) !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "  box-shadow: var(--dm-shadow) !important;",
+        "  overflow: hidden !important;",
+        "}",
+        "html[data-dmusic-theme='light'] ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer,",
+        "html[data-dmusic-theme='light'] ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer,",
+        "body[data-dmusic-theme='light'] ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer {",
+        "  box-shadow: 0 10px 28px rgba(31, 27, 24, 0.08) !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer ytmusic-thumbnail-renderer,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer ytmusic-thumbnail-renderer {",
+        "  display: block !important;",
+        "  width: 216px !important;",
+        "  max-width: 100% !important;",
+        "  height: 216px !important;",
+        "  aspect-ratio: 1 / 1 !important;",
+        "  margin: 0 auto 14px !important;",
+        "  padding: 0 !important;",
+        "  border-radius: 16px !important;",
+        "  overflow: hidden !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.42) !important;",
+        "  box-sizing: border-box !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer ytmusic-thumbnail-renderer yt-img-shadow,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer ytmusic-thumbnail-renderer img,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer ytmusic-thumbnail-renderer yt-img-shadow,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer ytmusic-thumbnail-renderer img {",
+        "  width: 100% !important;",
+        "  height: 100% !important;",
+        "  object-fit: cover !important;",
+        "  border-radius: 15px !important;",
+        "  overflow: hidden !important;",
+        "  border: none !important;",
+        "  box-shadow: none !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .thumbnail-edit-button-wrapper {",
+        "  width: 216px !important;",
+        "  max-width: 100% !important;",
+        "  margin: 0 auto !important;",
+        "  box-sizing: border-box !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .title,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer h1,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .title {",
+        "  margin: 0 !important;",
+        "  color: var(--dm-text) !important;",
+        "  font-size: 22px !important;",
+        "  font-weight: 800 !important;",
+        "  letter-spacing: -0.02em !important;",
+        "  line-height: 1.22 !important;",
+        "  text-align: center !important;",
+        "  text-shadow: none !important;",
+        "  word-break: break-word !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .facepile-container {",
+        "  margin: 6px 0 0 !important;",
+        "  display: flex !important;",
+        "  justify-content: center !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .subtitle-wrapper,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .second-subtitle-container {",
+        "  margin: 4px 0 0 !important;",
+        "  text-align: center !important;",
+        "  white-space: normal !important;",
+        "  overflow: visible !important;",
+        "  font-size: 12.5px !important;",
+        "  line-height: 1.35 !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .subtitle,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .second-subtitle,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .description,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .strapline,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer yt-formatted-string.subtitle,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .subtitle,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .second-subtitle {",
+        "  color: var(--dm-text-muted) !important;",
+        "  white-space: normal !important;",
+        "  overflow: visible !important;",
+        "  text-overflow: clip !important;",
+        "  font-size: 12.5px !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .facepile-text,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .strapline-text {",
+        "  color: var(--dm-text) !important;",
+        "  font-weight: 600 !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .header-description {",
+        "  margin: 6px 0 0 !important;",
+        "  max-height: 44px !important;",
+        "  overflow: hidden !important;",
+        "  font-size: 12px !important;",
+        "  line-height: 1.35 !important;",
+        "  text-align: center !important;",
+        "}",
+        "",
+        "/* Action bar — Play merah & 4 tombol sejajar rapi tanpa lingkaran dobel */",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons {",
+        "  margin: 14px 0 0 !important;",
+        "  padding: 0 !important;",
+        "  width: 100% !important;",
+        "  height: 46px !important;",
+        "  display: flex !important;",
+        "  align-items: center !important;",
+        "  justify-content: center !important;",
+        "  flex-wrap: nowrap !important;",
+        "  gap: 12px !important;",
+        "  box-sizing: border-box !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons > * {",
+        "  margin: 0 !important;",
+        "  padding: 0 !important;",
+        "  flex: 0 0 auto !important;",
+        "  display: inline-flex !important;",
+        "  align-items: center !important;",
+        "  justify-content: center !important;",
+        "  position: relative !important;",
+        "  top: 0 !important;",
+        "  left: 0 !important;",
+        "  transform: none !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-toggle-button-renderer,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons yt-button-renderer,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-menu-renderer,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons ytmusic-toggle-button-renderer,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons yt-button-renderer,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons ytmusic-menu-renderer {",
+        "  width: 40px !important;",
+        "  height: 40px !important;",
+        "  min-width: 40px !important;",
+        "  background: transparent !important;",
+        "  border: none !important;",
+        "  border-radius: 50% !important;",
+        "  box-shadow: none !important;",
+        "  padding: 0 !important;",
+        "  margin: 0 !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-toggle-button-renderer yt-icon-button#button,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons ytmusic-toggle-button-renderer yt-icon-button#button {",
+        "  width: 40px !important;",
+        "  height: 40px !important;",
+        "  padding: 0 !important;",
+        "  margin: 0 !important;",
+        "  top: 0 !important;",
+        "  left: 0 !important;",
+        "  display: inline-flex !important;",
+        "  align-items: center !important;",
+        "  justify-content: center !important;",
+        "  background: transparent !important;",
+        "  border: none !important;",
+        "  border-radius: 50% !important;",
+        "  box-sizing: border-box !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-toggle-button-renderer button#button,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons yt-button-renderer button,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-menu-renderer yt-button-shape button,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons ytmusic-toggle-button-renderer button#button,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons yt-button-renderer button,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons ytmusic-menu-renderer yt-button-shape button {",
+        "  width: 40px !important;",
+        "  height: 40px !important;",
+        "  min-width: 40px !important;",
+        "  padding: 0 !important;",
+        "  margin: 0 !important;",
+        "  position: static !important;",
+        "  background: var(--dm-surface-elevated) !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "  color: var(--dm-text) !important;",
+        "  border-radius: 50% !important;",
+        "  box-shadow: none !important;",
+        "  box-sizing: border-box !important;",
+        "  display: inline-flex !important;",
+        "  align-items: center !important;",
+        "  justify-content: center !important;",
+        "  line-height: 1 !important;",
+        "  cursor: pointer !important;",
+        "  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-toggle-button-renderer button#button yt-icon,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons yt-button-renderer button yt-icon,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-menu-renderer button yt-icon {",
+        "  margin: 0 !important;",
+        "  padding: 0 !important;",
+        "  width: 20px !important;",
+        "  height: 20px !important;",
+        "  display: inline-flex !important;",
+        "  align-items: center !important;",
+        "  justify-content: center !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-toggle-button-renderer button#button:hover,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-toggle-button-renderer button#button[aria-pressed='true'],",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons yt-button-renderer button:hover,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-menu-renderer yt-button-shape button:hover,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons yt-button-renderer button:hover {",
+        "  background: var(--dm-accent-soft) !important;",
+        "  border-color: var(--dm-border) !important;",
+        "  color: var(--dm-accent) !important;",
+        "}",
+        "/* Play button langsung pada custom element ytmusic-play-button-renderer */",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-play-button-renderer,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons ytmusic-play-button-renderer {",
+        "  width: 46px !important;",
+        "  height: 46px !important;",
+        "  min-width: 46px !important;",
+        "  padding: 0 !important;",
+        "  margin: 0 !important;",
+        "  background: var(--dm-accent) !important;",
+        "  border: 1px solid var(--dm-accent) !important;",
+        "  color: #ffffff !important;",
+        "  border-radius: 50% !important;",
+        "  box-shadow: 0 8px 22px var(--dm-accent-glow) !important;",
+        "  box-sizing: border-box !important;",
+        "  display: inline-flex !important;",
+        "  align-items: center !important;",
+        "  justify-content: center !important;",
+        "  cursor: pointer !important;",
+        "  transition: background-color 140ms ease, border-color 140ms ease, transform 90ms ease !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-play-button-renderer:hover,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons ytmusic-play-button-renderer:hover {",
+        "  background: var(--dm-accent-hover) !important;",
+        "  border-color: var(--dm-accent-hover) !important;",
+        "  transform: scale(1.05) !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-play-button-renderer yt-icon,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-header-renderer .action-buttons ytmusic-play-button-renderer svg,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons ytmusic-play-button-renderer yt-icon,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-detail-header-renderer .action-buttons ytmusic-play-button-renderer svg {",
+        "  color: #ffffff !important;",
+        "  fill: #ffffff !important;",
+        "  margin: 0 !important;",
+        "}",
+        "",
+        "/* Tracklist card */",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-playlist-shelf-renderer {",
+        "  display: block !important;",
+        "  box-sizing: border-box !important;",
+        "  padding: 12px 14px 16px !important;",
+        "  border-radius: 18px !important;",
+        "  background: var(--dm-surface) !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "  box-shadow: var(--dm-shadow) !important;",
+        "}",
+        "html[data-dmusic-theme='light'] ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-playlist-shelf-renderer,",
+        "body[data-dmusic-theme='light'] ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-playlist-shelf-renderer {",
+        "  box-shadow: 0 10px 26px rgba(31, 27, 24, 0.06) !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-playlist-shelf-renderer #header,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-playlist-shelf-renderer .shelf-header {",
+        "  border-bottom: 1px solid var(--dm-border-subtle) !important;",
+        "  padding-bottom: 10px !important;",
+        "  margin-bottom: 8px !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer {",
+        "  padding: 7px 12px !important;",
+        "  margin: 2px 0 !important;",
+        "  min-height: 58px !important;",
+        "  height: auto !important;",
+        "  border-radius: 12px !important;",
+        "  border: 1px solid transparent !important;",
+        "  border-bottom-color: transparent !important;",
+        "  box-sizing: border-box !important;",
+        "  background: transparent !important;",
+        "  transition: background-color 140ms ease, border-color 140ms ease, transform 90ms ease !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer::after {",
+        "  display: none !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer:hover {",
+        "  background: var(--dm-surface-hover) !important;",
+        "  border-color: var(--dm-border-subtle) !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer[play-button-state='playing'],",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer[play-button-state='paused'] {",
+        "  background: var(--dm-accent-soft) !important;",
+        "  border-color: var(--dm-border) !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer[play-button-state='playing'] .title,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer[play-button-state='playing'] .title a {",
+        "  color: var(--dm-accent) !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer ytmusic-thumbnail-renderer,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer yt-img-shadow {",
+        "  border-radius: 8px !important;",
+        "  overflow: hidden !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer .title,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer .title a {",
+        "  color: var(--dm-text) !important;",
+        "  font-weight: 600 !important;",
+        "  letter-spacing: -0.01em !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer .secondary-flex-columns,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer .secondary-flex-columns a {",
+        "  color: var(--dm-text-muted) !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer .fixed-columns,",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] ytmusic-responsive-list-item-renderer .fixed-columns yt-formatted-string {",
+        "  font-variant-numeric: tabular-nums !important;",
+        "  color: var(--dm-text-dim) !important;",
+        "  font-size: 12.5px !important;",
+        "}",
+        "ytmusic-browse-response[page-type*=\"PLAYLIST\"] tp-yt-paper-checkbox {",
+        "  --paper-checkbox-checked-color: var(--dm-accent) !important;",
+        "  --paper-checkbox-unchecked-color: var(--dm-text-muted) !important;",
+        "}",
+        "",
+        "/* === 2. CREATE / EDIT / ADD-TO-PLAYLIST DIALOGS === */",
+        "tp-yt-iron-overlay-backdrop[opened],",
+        "tp-yt-iron-overlay-backdrop.opened {",
+        "  background: rgba(9, 9, 13, 0.72) !important;",
+        "  backdrop-filter: blur(6px) !important;",
+        "}",
+        "html[data-dmusic-theme='light'] tp-yt-iron-overlay-backdrop[opened],",
+        "html[data-dmusic-theme='light'] tp-yt-iron-overlay-backdrop.opened,",
+        "body[data-dmusic-theme='light'] tp-yt-iron-overlay-backdrop[opened] {",
+        "  background: rgba(31, 27, 24, 0.34) !important;",
+        "}",
+        "ytmusic-dialog,",
+        "ytmusic-dialog ytmusic-playlist-form,",
+        "ytmusic-dialog tp-yt-paper-input,",
+        "ytmusic-dialog tp-yt-paper-textarea,",
+        "ytmusic-dialog tp-yt-paper-input-container,",
+        "ytmusic-dialog ytmusic-dropdown-renderer,",
+        "ytmusic-dialog tp-yt-paper-dropdown-menu,",
+        "ytmusic-dialog tp-yt-paper-toggle-button,",
+        "tp-yt-paper-dialog,",
+        "ytmusic-playlist-form,",
+        "ytmusic-add-to-playlist-renderer,",
+        "yt-dialog-view-model {",
+        "  --paper-dialog-background-color: var(--dm-surface) !important;",
+        "  --paper-dialog-color: var(--dm-text) !important;",
+        "  --paper-listbox-background-color: var(--dm-surface-elevated) !important;",
+        "  --paper-listbox-color: var(--dm-text) !important;",
+        "  --paper-menu-background-color: var(--dm-surface-elevated) !important;",
+        "  --paper-menu-color: var(--dm-text) !important;",
+        "  --paper-input-container-color: var(--dm-text-muted) !important;",
+        "  --paper-input-container-focus-color: var(--dm-accent) !important;",
+        "  --paper-input-container-invalid-color: #f87171 !important;",
+        "  --paper-input-container-input-color: var(--dm-text) !important;",
+        "  --paper-checkbox-checked-color: var(--dm-accent) !important;",
+        "  --paper-checkbox-unchecked-color: var(--dm-text-muted) !important;",
+        "  --paper-toggle-button-label-color: var(--dm-text) !important;",
+        "  --paper-toggle-button-checked-bar-color: var(--dm-accent) !important;",
+        "  --paper-toggle-button-checked-button-color: var(--dm-accent) !important;",
+        "  --paper-toggle-button-checked-ink-color: var(--dm-accent) !important;",
+        "  --paper-toggle-button-unchecked-bar-color: var(--dm-slider-rail) !important;",
+        "  --paper-toggle-button-unchecked-button-color: var(--dm-text-muted) !important;",
+        "  --ytmusic-dialog-background-color: var(--dm-surface) !important;",
+        "  --ytmusic-dropdown-background-color: var(--dm-surface-elevated) !important;",
+        "  --ytmusic-color-white1: var(--dm-text) !important;",
+        "  --ytmusic-color-white1-alpha70: var(--dm-text-muted) !important;",
+        "  --ytmusic-color-white1-alpha50: var(--dm-text-dim) !important;",
+        "  --ytmusic-text-primary: var(--dm-text) !important;",
+        "  --ytmusic-text-secondary: var(--dm-text-muted) !important;",
+        "  --ytmusic-setting-item-title-color: var(--dm-text) !important;",
+        "  --ytmusic-setting-item-summary-color: var(--dm-text-muted) !important;",
+        "  --yt-spec-raised-background: var(--dm-surface) !important;",
+        "  --yt-spec-base-background: var(--dm-surface) !important;",
+        "  --yt-spec-menu-background: var(--dm-surface-elevated) !important;",
+        "  --yt-spec-text-primary: var(--dm-text) !important;",
+        "  --yt-spec-text-secondary: var(--dm-text-muted) !important;",
+        "  --yt-spec-call-to-action: var(--dm-accent) !important;",
+        "  --yt-spec-call-to-action-hover: var(--dm-accent-hover) !important;",
+        "  --yt-spec-brand-button-background: var(--dm-accent) !important;",
+        "  --yt-spec-themed-blue: var(--dm-accent) !important;",
+        "  --yt-spec-10-percent-layer: var(--dm-border-subtle) !important;",
+        "  --yt-spec-outline: var(--dm-border-subtle) !important;",
+        "  --yt-spec-icon-active-other: var(--dm-text) !important;",
+        "  --yt-spec-icon-inactive: var(--dm-text-muted) !important;",
+        "  --iron-icon-fill-color: currentColor !important;",
+        "}",
+        "ytmusic-dialog,",
+        "tp-yt-paper-dialog {",
+        "  background: var(--dm-surface) !important;",
+        "  color: var(--dm-text) !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "  border-radius: 20px !important;",
+        "  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--dm-border) inset !important;",
+        "  font-family: 'Roboto', 'Segoe UI', system-ui, -apple-system, sans-serif !important;",
+        "  overflow: visible !important;",
+        "}",
+        "html[data-dmusic-theme='light'] ytmusic-dialog,",
+        "body[data-dmusic-theme='light'] ytmusic-dialog,",
+        "html[data-dmusic-theme='light'] tp-yt-paper-dialog,",
+        "body[data-dmusic-theme='light'] tp-yt-paper-dialog {",
+        "  box-shadow: 0 24px 56px rgba(31, 27, 24, 0.18), 0 0 0 1px var(--dm-border-subtle) inset !important;",
+        "}",
+        "ytmusic-dialog > tp-yt-paper-dialog-scrollable,",
+        "ytmusic-dialog #scrollable,",
+        "ytmusic-dialog #content {",
+        "  background: transparent !important;",
+        "  border-radius: 19px !important;",
+        "}",
+        "ytmusic-dialog ytmusic-playlist-form {",
+        "  background:",
+        "    radial-gradient(ellipse 90% 42% at 50% 0%, var(--dm-accent-soft) 0%, transparent 72%),",
+        "    var(--dm-surface) !important;",
+        "  color: var(--dm-text) !important;",
+        "  border-radius: 19px !important;",
+        "  font-family: 'Roboto', 'Segoe UI', system-ui, -apple-system, sans-serif !important;",
+        "  box-sizing: border-box !important;",
+        "}",
+        "ytmusic-dialog ytmusic-playlist-form .header {",
+        "  padding: 20px 24px 6px !important;",
+        "  background: transparent !important;",
+        "}",
+        "ytmusic-dialog ytmusic-playlist-form h2.form-title,",
+        "ytmusic-dialog h1,",
+        "ytmusic-dialog h2,",
+        "ytmusic-dialog h3,",
+        "tp-yt-paper-dialog h1,",
+        "tp-yt-paper-dialog h2,",
+        "tp-yt-paper-dialog h3,",
+        "ytmusic-add-to-playlist-renderer #header,",
+        "ytmusic-add-to-playlist-renderer .title {",
+        "  color: var(--dm-text) !important;",
+        "  font-weight: 800 !important;",
+        "  letter-spacing: -0.02em !important;",
+        "  text-shadow: none !important;",
+        "}",
+        "ytmusic-dialog ytmusic-playlist-form h2.form-title {",
+        "  font-size: 20px !important;",
+        "  line-height: 1.25 !important;",
+        "}",
+        "",
+        "/* Pastikan teks Kolaborasi & label form terbaca di dark maupun light mode */",
+        "ytmusic-dialog ytmusic-playlist-form yt-formatted-string:not(.description),",
+        "ytmusic-dialog ytmusic-playlist-form tp-yt-paper-toggle-button,",
+        "ytmusic-dialog ytmusic-playlist-form tp-yt-paper-toggle-button .toggle-label,",
+        "ytmusic-dialog ytmusic-playlist-form [class*='collab' i],",
+        "ytmusic-dialog ytmusic-playlist-form [class*='collab' i] div,",
+        "ytmusic-dialog ytmusic-playlist-form [class*='collab' i] span,",
+        "ytmusic-dialog ytmusic-playlist-form [class*='collab' i] label,",
+        "ytmusic-dialog ytmusic-playlist-form [class*='toggle' i],",
+        "ytmusic-dialog ytmusic-playlist-form [class*='toggle' i] div,",
+        "ytmusic-dialog ytmusic-playlist-form [class*='toggle' i] span,",
+        "ytmusic-dialog ytmusic-playlist-form [class*='toggle' i] label,",
+        "ytmusic-dialog ytmusic-playlist-form [id*='collab' i],",
+        "ytmusic-dialog ytmusic-playlist-form [id*='collab' i] * {",
+        "  color: var(--dm-text) !important;",
+        "}",
+        "",
+        "/* Ukuran kolom seragam: Judul, Deskripsi, dan Privasi */",
+        "ytmusic-dialog tp-yt-paper-input,",
+        "ytmusic-dialog tp-yt-paper-textarea,",
+        "tp-yt-paper-dialog tp-yt-paper-input,",
+        "tp-yt-paper-dialog tp-yt-paper-textarea {",
+        "  position: relative !important;",
+        "  left: 0 !important;",
+        "  right: auto !important;",
+        "  transform: none !important;",
+        "  display: block !important;",
+        "  box-sizing: border-box !important;",
+        "  width: 100% !important;",
+        "  padding: 4px 14px 6px !important;",
+        "  margin: 8px 0 !important;",
+        "  border-radius: 12px !important;",
+        "  background: var(--dm-surface-elevated) !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "  box-shadow: none !important;",
+        "  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease !important;",
+        "}",
+        "ytmusic-dialog tp-yt-paper-input:focus-within,",
+        "ytmusic-dialog tp-yt-paper-textarea:focus-within,",
+        "tp-yt-paper-dialog tp-yt-paper-input:focus-within,",
+        "tp-yt-paper-dialog tp-yt-paper-textarea:focus-within {",
+        "  border-color: var(--dm-accent) !important;",
+        "  box-shadow: 0 0 0 2px var(--dm-accent-soft) !important;",
+        "}",
+        "ytmusic-dialog tp-yt-paper-input-container,",
+        "ytmusic-dialog ytmusic-dropdown-renderer tp-yt-paper-input-container#container {",
+        "  padding: 4px 0 2px !important;",
+        "}",
+        "ytmusic-dialog tp-yt-paper-input-container .floated-label-placeholder {",
+        "  height: 16px !important;",
+        "  line-height: 16px !important;",
+        "  font-size: 11px !important;",
+        "}",
+        "ytmusic-dialog tp-yt-paper-input-container .unfocused-line,",
+        "ytmusic-dialog tp-yt-paper-input-container .focused-line,",
+        "ytmusic-dialog .underline .unfocused-line,",
+        "ytmusic-dialog .underline .focused-line {",
+        "  background: transparent !important;",
+        "  border-color: transparent !important;",
+        "}",
+        "",
+        "/* Dropdown Privasi — reset offset left, samakan tinggi dengan Judul/Deskripsi */",
+        "ytmusic-dialog ytmusic-dropdown-renderer {",
+        "  position: relative !important;",
+        "  left: 0 !important;",
+        "  right: auto !important;",
+        "  transform: none !important;",
+        "  display: block !important;",
+        "  box-sizing: border-box !important;",
+        "  width: 100% !important;",
+        "  min-height: 0 !important;",
+        "  padding: 4px 14px 6px !important;",
+        "  margin: 8px 0 !important;",
+        "  border-radius: 12px !important;",
+        "  background: var(--dm-surface-elevated) !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "  box-shadow: none !important;",
+        "  outline: none !important;",
+        "  overflow: visible !important;",
+        "  transition: border-color 140ms ease, box-shadow 140ms ease !important;",
+        "}",
+        "ytmusic-dialog ytmusic-dropdown-renderer:focus-within {",
+        "  border-color: var(--dm-accent) !important;",
+        "  box-shadow: 0 0 0 2px var(--dm-accent-soft) !important;",
+        "}",
+        "ytmusic-dialog ytmusic-dropdown-renderer *:focus,",
+        "ytmusic-dialog ytmusic-dropdown-renderer *:focus-visible {",
+        "  outline: none !important;",
+        "  box-shadow: none !important;",
+        "}",
+        "ytmusic-dialog ytmusic-dropdown-renderer > yt-icon.icon {",
+        "  position: absolute !important;",
+        "  left: 14px !important;",
+        "  top: auto !important;",
+        "  bottom: 12px !important;",
+        "  width: 20px !important;",
+        "  height: 20px !important;",
+        "  margin: 0 !important;",
+        "  padding: 0 !important;",
+        "  transform: none !important;",
+        "  display: flex !important;",
+        "  align-items: center !important;",
+        "  justify-content: center !important;",
+        "  color: var(--dm-text-muted) !important;",
+        "  pointer-events: none !important;",
+        "  z-index: 2 !important;",
+        "}",
+        "ytmusic-dialog ytmusic-dropdown-renderer tp-yt-paper-dropdown-menu#dropdown-menu,",
+        "ytmusic-dialog ytmusic-dropdown-renderer tp-yt-paper-menu-button#menuButton,",
+        "ytmusic-dialog ytmusic-dropdown-renderer #trigger,",
+        "ytmusic-dialog ytmusic-dropdown-renderer #dropdown-trigger,",
+        "ytmusic-dialog ytmusic-dropdown-renderer tp-yt-paper-input,",
+        "ytmusic-dialog ytmusic-dropdown-renderer tp-yt-paper-input#input,",
+        "ytmusic-dialog ytmusic-dropdown-renderer tp-yt-paper-input#input:focus-within {",
+        "  display: block !important;",
+        "  width: 100% !important;",
+        "  box-sizing: border-box !important;",
+        "  background: transparent !important;",
+        "  border: none !important;",
+        "  box-shadow: none !important;",
+        "  outline: none !important;",
+        "  padding: 0 !important;",
+        "  margin: 0 !important;",
+        "  border-radius: 0 !important;",
+        "}",
+        "ytmusic-dialog ytmusic-dropdown-renderer .input-wrapper {",
+        "  display: flex !important;",
+        "  align-items: center !important;",
+        "  width: 100% !important;",
+        "  height: 24px !important;",
+        "  min-height: 24px !important;",
+        "}",
+        "ytmusic-dialog ytmusic-dropdown-renderer #labelAndInputContainer {",
+        "  position: relative !important;",
+        "  display: flex !important;",
+        "  align-items: center !important;",
+        "  flex: 1 1 auto !important;",
+        "  width: auto !important;",
+        "  min-width: 0 !important;",
+        "  height: 24px !important;",
+        "}",
+        "ytmusic-dialog ytmusic-dropdown-renderer #labelAndInputContainer > label {",
+        "  position: absolute !important;",
+        "  top: 0 !important;",
+        "  left: 0 !important;",
+        "  margin: 0 !important;",
+        "  padding: 0 !important;",
+        "  transform-origin: left top !important;",
+        "  transform: translateY(-17px) scale(0.76) !important;",
+        "  color: var(--dm-text-muted) !important;",
+        "  pointer-events: none !important;",
+        "}",
+        "ytmusic-dialog ytmusic-dropdown-renderer tp-yt-iron-input {",
+        "  position: relative !important;",
+        "  left: 0 !important;",
+        "  right: auto !important;",
+        "  margin: 0 0 0 28px !important;",
+        "  padding: 0 !important;",
+        "  display: flex !important;",
+        "  align-items: center !important;",
+        "  height: 24px !important;",
+        "  line-height: 24px !important;",
+        "}",
+        "ytmusic-dialog ytmusic-dropdown-renderer tp-yt-iron-input input {",
+        "  height: 24px !important;",
+        "  line-height: 24px !important;",
+        "  padding: 0 !important;",
+        "  margin: 0 !important;",
+        "  vertical-align: middle !important;",
+        "  color: var(--dm-text) !important;",
+        "}",
+        "ytmusic-dialog ytmusic-dropdown-renderer span.suffix {",
+        "  display: flex !important;",
+        "  align-items: center !important;",
+        "  justify-content: center !important;",
+        "  height: 24px !important;",
+        "}",
+        "ytmusic-dialog ytmusic-dropdown-renderer span.suffix tp-yt-iron-icon {",
+        "  position: static !important;",
+        "  top: 0 !important;",
+        "  margin: 0 !important;",
+        "  transform: none !important;",
+        "  width: 20px !important;",
+        "  height: 20px !important;",
+        "  color: var(--dm-text-muted) !important;",
+        "}",
+        "",
+        "/* Popup Publik / Tidak publik / Pribadi — proporsional tanpa bingkai putih */",
+        "ytmusic-dialog tp-yt-iron-dropdown,",
+        "tp-yt-iron-dropdown {",
+        "  background: transparent !important;",
+        "  border: none !important;",
+        "  box-shadow: none !important;",
+        "}",
+        "ytmusic-dialog tp-yt-iron-dropdown #contentWrapper,",
+        "tp-yt-iron-dropdown #contentWrapper {",
+        "  background: var(--dm-surface-elevated) !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "  border-radius: 14px !important;",
+        "  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.6) !important;",
+        "  overflow: hidden !important;",
+        "  min-width: 340px !important;",
+        "  margin-top: 4px !important;",
+        "}",
+        "html[data-dmusic-theme='light'] tp-yt-iron-dropdown #contentWrapper,",
+        "body[data-dmusic-theme='light'] tp-yt-iron-dropdown #contentWrapper {",
+        "  box-shadow: 0 16px 36px rgba(31, 27, 24, 0.16) !important;",
+        "}",
+        "ytmusic-dialog tp-yt-iron-dropdown .dropdown-content,",
+        "tp-yt-iron-dropdown .dropdown-content.style-scope.tp-yt-paper-menu-button {",
+        "  background: transparent !important;",
+        "  box-shadow: none !important;",
+        "  border: none !important;",
+        "  border-radius: 12px !important;",
+        "  margin: 0 !important;",
+        "  padding: 0 !important;",
+        "}",
+        "tp-yt-iron-dropdown tp-yt-paper-listbox,",
+        "tp-yt-iron-dropdown tp-yt-paper-listbox#dropdown-items {",
+        "  background: transparent !important;",
+        "  border: none !important;",
+        "  box-shadow: none !important;",
+        "  padding: 6px !important;",
+        "  margin: 0 !important;",
+        "  display: flex !important;",
+        "  flex-direction: column !important;",
+        "  gap: 3px !important;",
+        "}",
+        "tp-yt-iron-dropdown tp-yt-paper-item,",
+        "tp-yt-iron-dropdown ytmusic-dropdown-item-renderer {",
+        "  background: transparent !important;",
+        "  border-radius: 9px !important;",
+        "  color: var(--dm-text) !important;",
+        "  transition: background-color 120ms ease, color 120ms ease !important;",
+        "}",
+        "tp-yt-iron-dropdown tp-yt-paper-item:hover,",
+        "tp-yt-iron-dropdown ytmusic-dropdown-item-renderer:hover {",
+        "  background: var(--dm-surface-hover) !important;",
+        "}",
+        "tp-yt-iron-dropdown tp-yt-paper-item.iron-selected,",
+        "tp-yt-iron-dropdown tp-yt-paper-item[aria-selected='true'],",
+        "tp-yt-iron-dropdown ytmusic-dropdown-item-renderer.iron-selected {",
+        "  background: var(--dm-accent-soft) !important;",
+        "  color: var(--dm-text) !important;",
+        "}",
+        "tp-yt-iron-dropdown ytmusic-dropdown-item-renderer yt-formatted-string.label {",
+        "  color: var(--dm-text) !important;",
+        "  font-weight: 600 !important;",
+        "}",
+        "tp-yt-iron-dropdown ytmusic-dropdown-item-renderer yt-formatted-string.description {",
+        "  color: var(--dm-text-muted) !important;",
+        "}",
+        "ytmusic-dialog input:not([type='checkbox']):not([type='radio']),",
+        "ytmusic-dialog textarea,",
+        "tp-yt-paper-dialog input:not([type='checkbox']):not([type='radio']),",
+        "tp-yt-paper-dialog textarea {",
+        "  color: var(--dm-text) !important;",
+        "  caret-color: var(--dm-accent) !important;",
+        "  font-family: 'Roboto', 'Segoe UI', system-ui, -apple-system, sans-serif !important;",
+        "}",
+        "ytmusic-dialog input::placeholder,",
+        "ytmusic-dialog textarea::placeholder,",
+        "tp-yt-paper-dialog input::placeholder,",
+        "tp-yt-paper-dialog textarea::placeholder {",
+        "  color: var(--dm-text-dim) !important;",
+        "}",
+        "",
+        "/* Toggle Kolaborasi (selaras light & dark mode) */",
+        "ytmusic-dialog tp-yt-paper-toggle-button[checked] .toggle-bar,",
+        "ytmusic-dialog tp-yt-paper-toggle-button[checked] .toggle-button {",
+        "  background-color: var(--dm-accent) !important;",
+        "}",
+        "html[data-dmusic-theme='light'] ytmusic-dialog tp-yt-paper-toggle-button,",
+        "body[data-dmusic-theme='light'] ytmusic-dialog tp-yt-paper-toggle-button {",
+        "  --paper-toggle-button-unchecked-bar-color: rgba(31, 27, 24, 0.28) !important;",
+        "  --paper-toggle-button-unchecked-button-color: #ffffff !important;",
+        "}",
+        "html[data-dmusic-theme='light'] ytmusic-dialog tp-yt-paper-toggle-button:not([checked]) .toggle-bar,",
+        "body[data-dmusic-theme='light'] ytmusic-dialog tp-yt-paper-toggle-button:not([checked]) .toggle-bar {",
+        "  background-color: rgba(31, 27, 24, 0.28) !important;",
+        "  opacity: 1 !important;",
+        "}",
+        "html[data-dmusic-theme='light'] ytmusic-dialog tp-yt-paper-toggle-button:not([checked]) .toggle-button,",
+        "body[data-dmusic-theme='light'] ytmusic-dialog tp-yt-paper-toggle-button:not([checked]) .toggle-button {",
+        "  background-color: #ffffff !important;",
+        "  box-shadow: 0 1px 4px rgba(31, 27, 24, 0.28) !important;",
+        "}",
+        "",
+        "/* Add-to-playlist rows */",
+        "ytmusic-add-to-playlist-renderer ytmusic-playlist-add-to-option-renderer {",
+        "  border-radius: 11px !important;",
+        "  margin: 2px 4px !important;",
+        "  padding: 4px 6px !important;",
+        "  transition: background-color 120ms ease !important;",
+        "}",
+        "ytmusic-add-to-playlist-renderer ytmusic-playlist-add-to-option-renderer:hover {",
+        "  background: var(--dm-surface-hover) !important;",
+        "}",
+        "ytmusic-add-to-playlist-renderer ytmusic-playlist-add-to-option-renderer yt-img-shadow {",
+        "  border-radius: 8px !important;",
+        "  overflow: hidden !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "}",
+        "",
+        "/* Tombol Batal & Buat */",
+        "ytmusic-dialog ytmusic-playlist-form yt-button-renderer:has(+ yt-button-renderer) button,",
+        "ytmusic-dialog ytmusic-playlist-form button[class*='ytSpecButtonShapeNextText'],",
+        "ytmusic-dialog button[aria-label*='Batal' i],",
+        "ytmusic-dialog button[aria-label*='Cancel' i],",
+        "tp-yt-paper-dialog #cancel-button button,",
+        "tp-yt-paper-dialog yt-button-renderer.style-text button,",
+        "tp-yt-paper-dialog button[aria-label*='Batal' i],",
+        "tp-yt-paper-dialog button[aria-label*='Cancel' i] {",
+        "  border-radius: 10px !important;",
+        "  height: 36px !important;",
+        "  padding: 0 18px !important;",
+        "  font-size: 13px !important;",
+        "  font-weight: 600 !important;",
+        "  letter-spacing: 0.01em !important;",
+        "  background: var(--dm-surface-elevated) !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "  color: var(--dm-text) !important;",
+        "  box-shadow: none !important;",
+        "}",
+        "ytmusic-dialog ytmusic-playlist-form yt-button-renderer:has(+ yt-button-renderer) button:hover,",
+        "ytmusic-dialog ytmusic-playlist-form button[class*='ytSpecButtonShapeNextText']:hover,",
+        "ytmusic-dialog button[aria-label*='Batal' i]:hover,",
+        "ytmusic-dialog button[aria-label*='Cancel' i]:hover,",
+        "tp-yt-paper-dialog #cancel-button button:hover,",
+        "tp-yt-paper-dialog button[aria-label*='Cancel' i]:hover {",
+        "  background: var(--dm-surface-hover) !important;",
+        "  border-color: var(--dm-border) !important;",
+        "  color: var(--dm-text) !important;",
+        "}",
+        "ytmusic-dialog ytmusic-playlist-form yt-button-renderer + yt-button-renderer button,",
+        "ytmusic-dialog ytmusic-playlist-form button[class*='ytSpecButtonShapeNextFilled'],",
+        "ytmusic-dialog ytmusic-playlist-form .submit-button,",
+        "ytmusic-dialog button[aria-label*='Buat' i],",
+        "ytmusic-dialog button[aria-label*='Create' i],",
+        "ytmusic-dialog button[aria-label*='Simpan' i],",
+        "ytmusic-dialog button[aria-label*='Save' i],",
+        "tp-yt-paper-dialog .buttons yt-button-renderer:last-child button,",
+        "tp-yt-paper-dialog #create-button button,",
+        "tp-yt-paper-dialog #save-button button,",
+        "tp-yt-paper-dialog #confirm-button,",
+        "tp-yt-paper-dialog yt-button-renderer.style-primary button,",
+        "tp-yt-paper-dialog button[aria-label*='Buat' i],",
+        "tp-yt-paper-dialog button[aria-label*='Create' i],",
+        "tp-yt-paper-dialog button[aria-label*='Simpan' i],",
+        "tp-yt-paper-dialog button[aria-label*='Save' i] {",
+        "  border-radius: 10px !important;",
+        "  height: 36px !important;",
+        "  padding: 0 20px !important;",
+        "  font-size: 13px !important;",
+        "  font-weight: 700 !important;",
+        "  letter-spacing: 0.01em !important;",
+        "  background: var(--dm-accent) !important;",
+        "  border: 1px solid var(--dm-accent) !important;",
+        "  color: #ffffff !important;",
+        "  box-shadow: 0 6px 18px var(--dm-accent-glow) !important;",
+        "}",
+        "ytmusic-dialog ytmusic-playlist-form yt-button-renderer + yt-button-renderer button *,",
+        "ytmusic-dialog ytmusic-playlist-form button[class*='ytSpecButtonShapeNextFilled'] *,",
+        "ytmusic-dialog button[aria-label*='Buat' i] *,",
+        "ytmusic-dialog button[aria-label*='Create' i] *,",
+        "ytmusic-dialog button[aria-label*='Simpan' i] *,",
+        "ytmusic-dialog button[aria-label*='Save' i] * {",
+        "  color: #ffffff !important;",
+        "}",
+        "ytmusic-dialog ytmusic-playlist-form yt-button-renderer + yt-button-renderer button:hover,",
+        "ytmusic-dialog ytmusic-playlist-form button[class*='ytSpecButtonShapeNextFilled']:hover,",
+        "ytmusic-dialog button[aria-label*='Buat' i]:hover,",
+        "ytmusic-dialog button[aria-label*='Create' i]:hover,",
+        "ytmusic-dialog button[aria-label*='Simpan' i]:hover,",
+        "ytmusic-dialog button[aria-label*='Save' i]:hover {",
+        "  background: var(--dm-accent-hover) !important;",
+        "  border-color: var(--dm-accent-hover) !important;",
+        "  filter: brightness(1.04) !important;",
+        "}",
+        "ytmusic-dialog ytmusic-playlist-form yt-button-renderer + yt-button-renderer button[disabled],",
+        "ytmusic-dialog ytmusic-playlist-form yt-button-renderer + yt-button-renderer button[aria-disabled='true'],",
+        "ytmusic-dialog ytmusic-playlist-form button[class*='ytSpecButtonShapeNextFilled'][disabled],",
+        "ytmusic-dialog ytmusic-playlist-form button[class*='ytSpecButtonShapeNextFilled'][aria-disabled='true'] {",
+        "  background: var(--dm-accent) !important;",
+        "  border-color: var(--dm-accent) !important;",
+        "  color: #ffffff !important;",
+        "  opacity: 0.45 !important;",
+        "  box-shadow: none !important;",
+        "  cursor: not-allowed !important;",
+        "}",
+        "",
+        "/* DMUSIC_FS_LYRICS_CLOSE_X_IDLE_V1 */",
+        "/* === 3. FULLSCREEN LYRICS EXIT BUTTON (X ONLY, SUBTLE WHEN IDLE) === */",
+        "html body button#ytm-lrc-stage-close {",
+        "  background: transparent !important;",
+        "  border: none !important;",
+        "  box-shadow: none !important;",
+        "  backdrop-filter: none !important;",
+        "  -webkit-backdrop-filter: none !important;",
+        "  border-radius: 0 !important;",
+        "  padding: 0 !important;",
+        "  color: rgba(255, 255, 255, 0.9) !important;",
+        "  opacity: 0.14 !important;",
+        "  display: inline-flex !important;",
+        "  align-items: center !important;",
+        "  justify-content: center !important;",
+        "  cursor: pointer !important;",
+        "  filter: none !important;",
+        "  transition: opacity 220ms ease, color 160ms ease, transform 160ms ease, filter 180ms ease !important;",
+        "}",
+        "html body button#ytm-lrc-stage-close:hover,",
+        "html body button#ytm-lrc-stage-close:focus-visible {",
+        "  background: transparent !important;",
+        "  border: none !important;",
+        "  box-shadow: none !important;",
+        "  color: #ffffff !important;",
+        "  opacity: 1 !important;",
+        "  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.65)) !important;",
+        "  transform: scale(1.12) !important;",
+        "}",
+        "html body button#ytm-lrc-stage-close:active {",
+        "  opacity: 0.9 !important;",
+        "  transform: scale(0.95) !important;",
+        "}",
+        "html body button#ytm-lrc-stage-close svg {",
+        "  width: 22px !important;",
+        "  height: 22px !important;",
+        "  stroke: currentColor !important;",
+        "  fill: none !important;",
+        "  display: block !important;",
+        "}",
+      ].join("\n");
+    }
+
+    function injectCleanUiStyles() {
+      installNewPlMenuListener();
+      injectOnlinePlaylistThemeStyles();
+      const id = "dm-lp-clean-ui-styles";
+      let st = document.getElementById(id);
+      if (!st) {
+        st = document.createElement("style");
+        st.id = id;
+        (document.head || document.documentElement).appendChild(st);
+      }
+      st.textContent = [
+        "#dm-lp-sidebar-box .dm-lp-sb-queue { display: none !important; }",
+        "html body #dm-lp-popover { position: fixed !important; z-index: 2147483640 !important; width: 296px !important; max-width: calc(100vw - 24px) !important; padding: 12px !important; border-radius: 16px !important; display: flex !important; flex-direction: column !important; gap: 9px !important; box-sizing: border-box !important; background: #15111b !important; border: 1px solid rgba(255,255,255,0.14) !important; box-shadow: 0 20px 48px rgba(0,0,0,0.62), 0 0 0 1px rgba(255,42,109,0.06) inset !important; color: #f5f5f8 !important; font-family: 'Roboto', 'Segoe UI', system-ui, -apple-system, sans-serif !important; -webkit-font-smoothing: antialiased !important; text-shadow: none !important; backdrop-filter: blur(18px) !important; }",
+        "html body #dm-lp-popover * { box-sizing: border-box !important; font-family: 'Roboto', 'Segoe UI', system-ui, -apple-system, sans-serif !important; text-shadow: none !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-head { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px !important; padding: 0 1px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-title { font-size: 13.5px !important; font-weight: 700 !important; letter-spacing: -0.01em !important; color: #f5f5f8 !important; line-height: 1.2 !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-close { width: 26px !important; height: 26px !important; min-width: 26px !important; padding: 0 !important; border-radius: 8px !important; border: 1px solid rgba(255,255,255,0.1) !important; background: rgba(255,255,255,0.04) !important; color: rgba(245,245,248,0.72) !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; cursor: pointer !important; transition: background-color 120ms ease, color 120ms ease !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-close:hover { background: rgba(255,255,255,0.1) !important; color: #fff !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-track { display: flex !important; align-items: center !important; gap: 9px !important; padding: 7px 8px !important; border-radius: 10px !important; background: rgba(255,255,255,0.045) !important; border: 1px solid rgba(255,255,255,0.08) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-tthumb { width: 32px !important; height: 32px !important; min-width: 32px !important; border-radius: 7px !important; overflow: hidden !important; background: rgba(255,42,109,0.14) !important; color: var(--dm-accent, #ff2a6d) !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; flex: 0 0 32px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-tthumb img { width: 100% !important; height: 100% !important; object-fit: cover !important; display: block !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-tmeta { flex: 1 !important; min-width: 0 !important; display: flex !important; flex-direction: column !important; gap: 1px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-tname { font-size: 12.2px !important; font-weight: 600 !important; color: #f5f5f8 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; line-height: 1.25 !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-tartist { font-size: 10.8px !important; color: rgba(245,245,248,0.58) !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; line-height: 1.2 !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-sec { display: flex !important; align-items: center !important; justify-content: space-between !important; padding: 2px 2px 0 !important; font-size: 10px !important; font-weight: 700 !important; letter-spacing: 0.08em !important; text-transform: uppercase !important; color: rgba(245,245,248,0.48) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-list { display: flex !important; flex-direction: column !important; gap: 3px !important; max-height: 196px !important; overflow-y: auto !important; overflow-x: hidden !important; padding-right: 2px !important; scrollbar-width: thin !important; scrollbar-color: rgba(255,255,255,0.18) transparent !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-list::-webkit-scrollbar { width: 4px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18) !important; border-radius: 999px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-item { width: 100% !important; display: flex !important; align-items: center !important; gap: 9px !important; padding: 6px 8px !important; border-radius: 10px !important; border: 1px solid transparent !important; background: transparent !important; color: #f5f5f8 !important; cursor: pointer !important; text-align: left !important; min-height: 42px !important; flex: 0 0 auto !important; transition: background-color 120ms ease, border-color 120ms ease !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-item:hover { background: rgba(255,255,255,0.065) !important; border-color: rgba(255,255,255,0.1) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-item.is-saved { background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 12%, transparent) !important; border-color: color-mix(in srgb, var(--dm-accent, #ff2a6d) 28%, transparent) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-badge { width: 30px !important; height: 30px !important; min-width: 30px !important; border-radius: 7px !important; overflow: hidden !important; background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 14%, rgba(255,255,255,0.05)) !important; border: 1px solid rgba(255,255,255,0.1) !important; color: var(--dm-accent, #ff2a6d) !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; flex: 0 0 30px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-badge img { width: 100% !important; height: 100% !important; object-fit: cover !important; display: block !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-imeta { flex: 1 !important; min-width: 0 !important; display: flex !important; flex-direction: column !important; gap: 1px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-iname { font-size: 12.4px !important; font-weight: 600 !important; color: #f5f5f8 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; line-height: 1.25 !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-isub { font-size: 10.4px !important; color: rgba(245,245,248,0.52) !important; line-height: 1.2 !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-state { width: 22px !important; height: 22px !important; border-radius: 999px !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; color: rgba(245,245,248,0.48) !important; flex: 0 0 22px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-item.is-saved .dm-lp-pop-state { color: var(--dm-accent, #ff2a6d) !important; background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 16%, transparent) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-quick { display: flex !important; align-items: center !important; gap: 6px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-inp { flex: 1 !important; min-width: 0 !important; height: 34px !important; padding: 0 11px !important; border-radius: 10px !important; border: 1px solid rgba(255,255,255,0.12) !important; background: rgba(0,0,0,0.32) !important; color: #f5f5f8 !important; font-size: 12px !important; outline: none !important; transition: border-color 120ms ease !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-inp:focus { border-color: var(--dm-accent, #ff2a6d) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-qbtn { width: 34px !important; height: 34px !important; min-width: 34px !important; padding: 0 !important; border-radius: 10px !important; border: none !important; background: var(--dm-accent, #ff2a6d) !important; color: #fff !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; cursor: pointer !important; flex: 0 0 34px !important; transition: filter 120ms ease, transform 80ms ease !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-qbtn:hover { filter: brightness(1.08) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-qbtn:active { transform: scale(0.94) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-div { height: 1px !important; background: rgba(255,255,255,0.09) !important; margin: 1px 0 !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-online { width: 100% !important; display: flex !important; align-items: center !important; gap: 9px !important; padding: 8px 10px !important; border-radius: 10px !important; border: 1px solid rgba(255,255,255,0.12) !important; background: rgba(255,255,255,0.05) !important; color: #f5f5f8 !important; cursor: pointer !important; text-align: left !important; font-size: 12.2px !important; font-weight: 600 !important; transition: background-color 120ms ease, border-color 120ms ease !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-online:hover { background: rgba(255,255,255,0.09) !important; border-color: var(--dm-accent, #ff2a6d) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-online-ic { color: var(--dm-accent, #ff2a6d) !important; display: inline-flex !important; flex: 0 0 auto !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-online-txt { flex: 1 !important; min-width: 0 !important; display: flex !important; flex-direction: column !important; gap: 1px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-online-sub { font-size: 10.3px !important; font-weight: 400 !important; color: rgba(245,245,248,0.52) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-manage { width: 100% !important; height: 32px !important; border-radius: 10px !important; border: 1px solid rgba(255,255,255,0.1) !important; background: transparent !important; color: rgba(245,245,248,0.82) !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; gap: 6px !important; font-size: 11.8px !important; font-weight: 600 !important; cursor: pointer !important; transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-manage:hover { background: rgba(255,255,255,0.06) !important; color: #fff !important; border-color: rgba(255,255,255,0.18) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-status { font-size: 11px !important; line-height: 1.35 !important; padding: 6px 8px !important; border-radius: 8px !important; background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 12%, transparent) !important; color: #ff8fb1 !important; border: 1px solid color-mix(in srgb, var(--dm-accent, #ff2a6d) 28%, transparent) !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-empty { font-size: 11.5px !important; color: rgba(245,245,248,0.52) !important; padding: 8px 4px !important; text-align: center !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-popover, body[data-dmusic-theme='light'] #dm-lp-popover { background: #fcf9f5 !important; border-color: rgba(31,27,24,0.14) !important; color: #1f1b18 !important; box-shadow: 0 20px 48px rgba(31,27,24,0.18) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-title, html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-tname, html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-iname, html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-online { color: #1f1b18 !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-tartist, html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-isub, html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-online-sub, html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-sec, html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-empty { color: rgba(31,27,24,0.58) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-track, html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-online { background: rgba(31,27,24,0.04) !important; border-color: rgba(31,27,24,0.1) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-close, html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-manage { background: rgba(31,27,24,0.04) !important; border-color: rgba(31,27,24,0.12) !important; color: rgba(31,27,24,0.78) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-item:hover { background: rgba(31,27,24,0.055) !important; border-color: rgba(31,27,24,0.1) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-inp { background: #ffffff !important; border-color: rgba(31,27,24,0.14) !important; color: #1f1b18 !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-div { background: rgba(31,27,24,0.1) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-popover .dm-lp-pop-status { color: #be123c !important; }",
+        "html body #dm-lp-popover { max-height: calc(100vh - 108px) !important; overflow-y: auto !important; scrollbar-width: thin !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-list.is-local { max-height: 144px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-list.is-online { max-height: 168px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-badge.is-liked { background: linear-gradient(135deg, #e11d48 0%, #ff2a6d 100%) !important; border-color: transparent !important; color: #ffffff !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-badge.is-liked svg { fill: #ffffff !important; stroke: #ffffff !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-sec-right { display: inline-flex !important; align-items: center !important; gap: 7px !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-sec-btn { border: none !important; background: transparent !important; padding: 0 !important; color: var(--dm-accent, #ff2a6d) !important; font-size: 10.2px !important; font-weight: 600 !important; letter-spacing: 0 !important; text-transform: none !important; cursor: pointer !important; line-height: 1 !important; }",
+        "html body #dm-lp-popover .dm-lp-pop-sec-btn:hover { text-decoration: underline !important; }",
+        "html.dm-lp-ytm-automating ytmusic-menu-popup-renderer, html.dm-lp-ytm-automating tp-yt-iron-dropdown:has(ytmusic-menu-popup-renderer), html.dm-lp-ytm-automating tp-yt-paper-dialog:has(ytmusic-add-to-playlist-renderer), html.dm-lp-ytm-automating ytmusic-add-to-playlist-renderer, html.dm-lp-ytm-automating tp-yt-iron-overlay-backdrop { opacity: 0 !important; pointer-events: none !important; transition: none !important; }",
+        "/* DMUSIC_LP_HIDE_YTM_TOAST_AND_NEWPL_CSS */",
+        "tp-yt-paper-toast, tp-yt-paper-toast[opened], yt-notification-action-renderer, ytmusic-notification-text-renderer { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }",
+        "#dm-lp-sidebar-box .dm-lp-sb-add { display: none !important; }",
+        "#dmusic-left-new-pl-btn { display: inline-flex !important; }",
+        "html body #dm-lp-newpl-menu { position: fixed !important; z-index: 2147483641 !important; width: 232px !important; padding: 8px !important; border-radius: 14px !important; display: flex !important; flex-direction: column !important; gap: 5px !important; box-sizing: border-box !important; background: #15111b !important; border: 1px solid rgba(255,255,255,0.14) !important; box-shadow: 0 18px 42px rgba(0,0,0,0.62) !important; color: #f5f5f8 !important; font-family: 'Roboto', 'Segoe UI', system-ui, -apple-system, sans-serif !important; -webkit-font-smoothing: antialiased !important; backdrop-filter: blur(18px) !important; }",
+        "html body #dm-lp-newpl-menu * { box-sizing: border-box !important; font-family: 'Roboto', 'Segoe UI', system-ui, -apple-system, sans-serif !important; text-shadow: none !important; }",
+        "html body #dm-lp-newpl-menu .dm-lp-npl-head { display: flex !important; align-items: center !important; justify-content: space-between !important; padding: 2px 4px 4px !important; font-size: 11px !important; font-weight: 700 !important; letter-spacing: 0.06em !important; text-transform: uppercase !important; color: rgba(245,245,248,0.52) !important; }",
+        "html body #dm-lp-newpl-menu .dm-lp-npl-close { width: 22px !important; height: 22px !important; padding: 0 !important; border-radius: 6px !important; border: none !important; background: transparent !important; color: rgba(245,245,248,0.56) !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; cursor: pointer !important; }",
+        "html body #dm-lp-newpl-menu .dm-lp-npl-close:hover { background: rgba(255,255,255,0.08) !important; color: #fff !important; }",
+        "html body #dm-lp-newpl-menu .dm-lp-npl-opt { width: 100% !important; display: flex !important; align-items: center !important; gap: 10px !important; padding: 8px 9px !important; border-radius: 10px !important; border: 1px solid transparent !important; background: rgba(255,255,255,0.03) !important; color: #f5f5f8 !important; cursor: pointer !important; text-align: left !important; transition: background-color 120ms ease, border-color 120ms ease !important; }",
+        "html body #dm-lp-newpl-menu .dm-lp-npl-opt:hover { background: rgba(255,255,255,0.08) !important; border-color: var(--dm-accent, #ff2a6d) !important; }",
+        "html body #dm-lp-newpl-menu .dm-lp-npl-opt.is-disabled { opacity: 0.52 !important; }",
+        "html body #dm-lp-newpl-menu .dm-lp-npl-opt.is-disabled:hover { border-color: rgba(255,255,255,0.14) !important; }",
+        "html body #dm-lp-newpl-menu .dm-lp-npl-ic { width: 32px !important; height: 32px !important; min-width: 32px !important; border-radius: 9px !important; background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 15%, rgba(255,255,255,0.04)) !important; border: 1px solid rgba(255,255,255,0.1) !important; color: var(--dm-accent, #ff2a6d) !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; flex: 0 0 32px !important; }",
+        "html body #dm-lp-newpl-menu .dm-lp-npl-meta { flex: 1 !important; min-width: 0 !important; display: flex !important; flex-direction: column !important; gap: 1px !important; }",
+        "html body #dm-lp-newpl-menu .dm-lp-npl-title { font-size: 12.6px !important; font-weight: 600 !important; color: #f5f5f8 !important; line-height: 1.25 !important; }",
+        "html body #dm-lp-newpl-menu .dm-lp-npl-sub { font-size: 10.6px !important; color: rgba(245,245,248,0.56) !important; line-height: 1.2 !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-newpl-menu, body[data-dmusic-theme='light'] #dm-lp-newpl-menu { background: #fcf9f5 !important; border-color: rgba(31,27,24,0.14) !important; color: #1f1b18 !important; box-shadow: 0 18px 42px rgba(31,27,24,0.18) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-newpl-menu .dm-lp-npl-head, html[data-dmusic-theme='light'] body #dm-lp-newpl-menu .dm-lp-npl-sub { color: rgba(31,27,24,0.58) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-newpl-menu .dm-lp-npl-opt { background: rgba(31,27,24,0.035) !important; color: #1f1b18 !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-newpl-menu .dm-lp-npl-opt:hover { background: rgba(31,27,24,0.075) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-newpl-menu .dm-lp-npl-title { color: #1f1b18 !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-newpl-menu .dm-lp-npl-close { color: rgba(31,27,24,0.58) !important; }",
+        "html[data-dmusic-theme='light'] body #dm-lp-newpl-menu .dm-lp-npl-close:hover { background: rgba(31,27,24,0.08) !important; color: #1f1b18 !important; }",
+      ].join("\n");
+    }
+
+    /* DMUSIC_LP_HIDE_YTM_TOAST_AND_NEWPL_V1 */
+    var newPlMenuInstalled = false;
+    var newPlMenuOpen = false;
+    var bypassNewPlMenuOnce = false;
+
+    function closeNewPlMenu() {
+      newPlMenuOpen = false;
+      const m = document.getElementById("dm-lp-newpl-menu");
+      if (m) m.remove();
+    }
+
+    function renderNewPlMenu(anchorBtn) {
+      if (!anchorBtn) return;
+      injectStyles();
+      injectCleanUiStyles();
+      closePopover();
+      let menu = document.getElementById("dm-lp-newpl-menu");
+      if (!menu) {
+        menu = el("div");
+        menu.id = "dm-lp-newpl-menu";
+        document.body.appendChild(menu);
+      }
+      const r = anchorBtn.getBoundingClientRect();
+      const menuW = 232;
+      const left = Math.max(12, Math.min(window.innerWidth - menuW - 12, r.right + 10));
+      const top = Math.max(12, Math.min(window.innerHeight - 168, r.top - 4));
+      menu.style.left = Math.round(left) + "px";
+      menu.style.top = Math.round(top) + "px";
+
+      menu.textContent = "";
+      const head = el("div", "dm-lp-npl-head");
+      head.appendChild(el("span", null, "New Playlist"));
+      const closeB = el("button", "dm-lp-npl-close");
+      closeB.type = "button";
+      closeB.title = "Close";
+      closeB.setAttribute("aria-label", "Close");
+      closeB.appendChild(makePopIcon("x", 12));
+      closeB.onclick = closeNewPlMenu;
+      head.appendChild(closeB);
+      menu.appendChild(head);
+
+      const localOpt = el("button", "dm-lp-npl-opt");
+      localOpt.type = "button";
+      const locIc = el("span", "dm-lp-npl-ic");
+      locIc.appendChild(makePopIcon("music", 15));
+      const locMeta = el("div", "dm-lp-npl-meta");
+      locMeta.appendChild(el("span", "dm-lp-npl-title", "Local Playlist"));
+      locMeta.appendChild(el("span", "dm-lp-npl-sub", "Saved on this PC"));
+      localOpt.appendChild(locIc);
+      localOpt.appendChild(locMeta);
+      localOpt.appendChild(makePopIcon("chevRight", 13));
+      localOpt.onclick = () => {
+        closeNewPlMenu();
+        showCreateInline = true;
+        createMode = "new";
+        shouldFocusCreate = true;
+        openModal(selectedId);
+      };
+      menu.appendChild(localOpt);
+
+      const signedOut = Boolean(document.querySelector("ytmusic-nav-bar .sign-in-link"));
+      const onlineOpt = el("button", "dm-lp-npl-opt" + (signedOut ? " is-disabled" : ""));
+      onlineOpt.type = "button";
+      const onIc = el("span", "dm-lp-npl-ic");
+      onIc.appendChild(makePopIcon("globe", 15));
+      const onMeta = el("div", "dm-lp-npl-meta");
+      onMeta.appendChild(el("span", "dm-lp-npl-title", "Online Playlist"));
+      onMeta.appendChild(el("span", "dm-lp-npl-sub", signedOut ? "Sign in required" : "Create on YouTube Music"));
+      onlineOpt.appendChild(onIc);
+      onlineOpt.appendChild(onMeta);
+      onlineOpt.appendChild(makePopIcon("chevRight", 13));
+      onlineOpt.onclick = () => {
+        closeNewPlMenu();
+        if (signedOut) {
+          notifyToast("Sign in required", "Sign in to YouTube Music to create online playlists.", false);
+          return;
+        }
+        const targetBtn = document.getElementById("dmusic-left-new-pl-btn");
+        if (!targetBtn) {
+          notifyToast("Unavailable", "YouTube Music button not found.", false);
+          return;
+        }
+        bypassNewPlMenuOnce = true;
+        targetBtn.click();
+        setTimeout(() => { bypassNewPlMenuOnce = false; }, 120);
+      };
+      menu.appendChild(onlineOpt);
+    }
+
+    function installNewPlMenuListener() {
+      if (newPlMenuInstalled) return;
+      newPlMenuInstalled = true;
+      document.addEventListener(
+        "click",
+        (ev) => {
+          const t = ev && ev.target;
+          const btn = t && t.closest ? t.closest("#dmusic-left-new-pl-btn") : null;
+          if (btn) {
+            if (bypassNewPlMenuOnce) {
+              bypassNewPlMenuOnce = false;
+              return;
+            }
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
+            if (newPlMenuOpen) {
+              closeNewPlMenu();
+            } else {
+              newPlMenuOpen = true;
+              renderNewPlMenu(btn);
+            }
+            return;
+          }
+          if (newPlMenuOpen && !(t && t.closest && t.closest("#dm-lp-newpl-menu"))) {
+            closeNewPlMenu();
+          }
+        },
+        true,
+      );
+      document.addEventListener("keydown", (ev) => {
+        if (newPlMenuOpen && ev && ev.key === "Escape") {
+          closeNewPlMenu();
+        }
+      });
+    }
+
+    function findVisiblePlayerMenuBtn() {
+      const selectors = [
+        "ytmusic-player-bar ytmusic-menu-renderer yt-button-shape button",
+        "ytmusic-player-bar ytmusic-menu-renderer #button",
+        "ytmusic-player-bar ytmusic-menu-renderer button",
+        "ytmusic-player-bar .menu.ytmusic-player-bar button",
+        "ytmusic-player-bar tp-yt-paper-icon-button.dropdown-trigger",
+      ];
+      for (let s = 0; s < selectors.length; s++) {
+        const list = document.querySelectorAll(selectors[s]);
+        for (let i = 0; i < list.length; i++) {
+          const node = list[i];
+          const r = node.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) return node;
+        }
+      }
+      return null;
+    }
+
+    function findSaveToPlaylistMenuItem() {
+      const popups = document.querySelectorAll("ytmusic-menu-popup-renderer, tp-yt-iron-dropdown");
+      const re = /(save to playlist|add to playlist|simpan ke playlist|tambahkan ke playlist)/i;
+      for (let p = 0; p < popups.length; p++) {
+        const pop = popups[p];
+        const pr = pop.getBoundingClientRect();
+        if (pr.width === 0 || pr.height === 0) continue;
+        const items = pop.querySelectorAll(
+          "ytmusic-menu-navigation-item-renderer, ytmusic-menu-service-item-renderer, tp-yt-paper-item, a[role=\"menuitem\"]",
+        );
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          const txt = (item.textContent || "").replace(/\s+/g, " ").trim();
+          if (re.test(txt)) {
+            return item.querySelector("a, button") || item;
+          }
+        }
+      }
+      return null;
+    }
+
+    function openYtmSaveToPlaylist(ev) {
+      if (ev) ev.stopPropagation();
+      const signedOut = Boolean(document.querySelector("ytmusic-nav-bar .sign-in-link"));
+      if (signedOut) {
+        flashStatus("Sign in to YouTube Music to save to online playlists.");
+        renderPopover();
+        return;
+      }
+      const menuBtn = findVisiblePlayerMenuBtn();
+      if (!menuBtn) {
+        flashStatus("Player menu button not found.");
+        renderPopover();
+        return;
+      }
+      closePopover();
+      setTimeout(() => {
+        menuBtn.click();
+        let tries = 0;
+        const timer = setInterval(() => {
+          tries++;
+          const target = findSaveToPlaylistMenuItem();
+          if (target) {
+            clearInterval(timer);
+            target.click();
+            return;
+          }
+          if (tries >= 20) clearInterval(timer);
+        }, 45);
+      }, 30);
+    }
+
+    var ytmSaveBusy = false;
+
+    function normPlTitle(str) {
+      return String(str || "").toLowerCase().replace(/\s+/g, " ").trim();
+    }
+
+    function collectOnlinePlaylistsForPopover() {
+      const items = [];
+      const seen = new Set();
+      const rows = document.querySelectorAll("#dmusic-left-pl-scroll .dmusic-left-pl-item");
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const badge = row.querySelector(".dmusic-left-pl-badge");
+        const isEpisodes = Boolean(badge && badge.classList.contains("is-episodes"));
+        const titleEl = row.querySelector(".dmusic-left-pl-title");
+        const subEl = row.querySelector(".dmusic-left-pl-sub");
+        const title = (titleEl ? titleEl.textContent : "").replace(/\s+/g, " ").trim();
+        const sub = (subEl ? subEl.textContent : "").replace(/\s+/g, " ").trim();
+        const listId = (row.getAttribute("data-list-id") || "").trim();
+        const isLiked = Boolean(
+          (badge && badge.classList.contains("is-liked")) ||
+            listId === "LM" ||
+            /^(liked music|lagu yang disukai|music yang disukai)$/i.test(title),
+        );
+        if (isEpisodes || listId === "SE" || /^episodes for later$/i.test(title)) continue;
+        if (!title) continue;
+        const key = (listId || title).toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const img = badge ? badge.querySelector("img") : null;
+        const thumb = img && img.getAttribute("src") ? img.getAttribute("src") : "";
+        items.push({ listId, title, sub, thumb, isLiked });
+      }
+      if (items.length) return items;
+
+      const links = document.querySelectorAll('ytmusic-guide-entry-renderer a[href*="playlist?list="]');
+      for (let i = 0; i < links.length; i++) {
+        const a = links[i];
+        const href = a.getAttribute("href") || "";
+        const m = href.match(/[?&]list=([^&]+)/);
+        const listId = m ? decodeURIComponent(m[1]) : "";
+        if (!listId || listId === "SE") continue;
+        const titleEl = a.querySelector("yt-formatted-string.title, .title");
+        const title = (titleEl ? titleEl.textContent : a.textContent || "").replace(/\s+/g, " ").trim();
+        if (!title || /^episodes for later$/i.test(title)) continue;
+        const key = listId.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const isLiked = listId === "LM" || /^(liked music|lagu yang disukai)$/i.test(title);
+        items.push({ listId, title, sub: isLiked ? "Auto playlist" : "YouTube Music", thumb: "", isLiked });
+      }
+      return items;
+    }
+
+    function findPlayerLikeButton() {
+      const bar = document.querySelector("ytmusic-player-bar");
+      if (!bar) return null;
+      const likeWrap = bar.querySelector("ytmusic-like-button-renderer");
+      if (!likeWrap) return null;
+      const selectors = [
+        "#button-shape-like button",
+        "yt-button-shape.like button",
+        "tp-yt-paper-icon-button.like",
+        "button[aria-label]",
+      ];
+      for (let s = 0; s < selectors.length; s++) {
+        const nodes = likeWrap.querySelectorAll(selectors[s]);
+        for (let i = 0; i < nodes.length; i++) {
+          const n = nodes[i];
+          if (n.closest("#button-shape-dislike, .dislike")) continue;
+          if (s === 3) {
+            const lbl = (n.getAttribute("aria-label") || "").toLowerCase();
+            if (lbl.includes("dislike") || lbl.includes("tidak suka")) continue;
+            if (!(lbl.includes("like") || lbl.includes("suka"))) continue;
+          }
+          const r = n.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) return n;
+        }
+      }
+      return null;
+    }
+
+    function isPlayerTrackLiked() {
+      const btn = findPlayerLikeButton();
+      if (!btn) return false;
+      if (btn.getAttribute("aria-pressed") === "true") return true;
+      const wrap = btn.closest("ytmusic-like-button-renderer");
+      return Boolean(wrap && (wrap.getAttribute("like-status") || "").toUpperCase() === "LIKE");
+    }
+
+    function findAddToPlaylistDialog() {
+      const renderers = document.querySelectorAll("ytmusic-add-to-playlist-renderer");
+      for (let i = 0; i < renderers.length; i++) {
+        const elr = renderers[i];
+        const dlg = elr.closest("tp-yt-paper-dialog") || elr;
+        const r = dlg.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) return { renderer: elr, dialog: dlg };
+      }
+      return null;
+    }
+
+    function closeYtmDialog(dlgInfo) {
+      if (!dlgInfo) return;
+      try {
+        const closeBtn = dlgInfo.dialog.querySelector(
+          'button[aria-label*="Close" i], button[aria-label*="Tutup" i], yt-button-shape.close-button button, #close-button',
+        );
+        if (closeBtn) { closeBtn.click(); return; }
+        if (typeof dlgInfo.dialog.close === "function") { dlgInfo.dialog.close(); return; }
+      } catch (_) {}
+      try {
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }),
+        );
+      } catch (_) {}
+    }
+
+    function isYtmOptionSelected(opt, clickTarget) {
+      const checks = [opt, clickTarget].filter(Boolean);
+      for (let i = 0; i < checks.length; i++) {
+        const n = checks[i];
+        if (n.getAttribute("aria-pressed") === "true" || n.getAttribute("aria-checked") === "true") return true;
+        if (n.hasAttribute("checked") || n.hasAttribute("is-selected")) return true;
+      }
+      return Boolean(opt.querySelector('[aria-checked="true"], [aria-pressed="true"], tp-yt-paper-checkbox[checked]'));
+    }
+
+    function saveToYtmPlaylistByTitle(pl, curTrack) {
+      if (!pl) return;
+      const trackTitle = curTrack && curTrack.title ? curTrack.title : "Current track";
+      const signedOut = Boolean(document.querySelector("ytmusic-nav-bar .sign-in-link"));
+      if (signedOut) {
+        notifyToast("Sign in required", "Sign in to YouTube Music to save online.", false);
+        return;
+      }
+      if (pl.isLiked) {
+        const likeBtn = findPlayerLikeButton();
+        if (!likeBtn) {
+          notifyToast("Like button not found", "Play a song and try again.", false);
+          return;
+        }
+        const wasLiked = isPlayerTrackLiked();
+        likeBtn.click();
+        notifyToast(wasLiked ? "Removed from Liked Music" : 'Added to "Liked Music"', trackTitle, !wasLiked);
+        setTimeout(() => { if (popoverOpen) renderPopover(); }, 160);
+        return;
+      }
+
+      if (ytmSaveBusy) return;
+      const menuBtn = findVisiblePlayerMenuBtn();
+      if (!menuBtn) {
+        notifyToast("Player menu not found", "Could not open YouTube Music menu.", false);
+        return;
+      }
+
+      ytmSaveBusy = true;
+      const rootEl = document.documentElement;
+      rootEl.classList.add("dm-lp-ytm-automating");
+      closePopover();
+
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        ytmSaveBusy = false;
+        rootEl.classList.remove("dm-lp-ytm-automating");
+      };
+      const safetyTimer = setTimeout(cleanup, 3800);
+
+      setTimeout(() => {
+        menuBtn.click();
+        let menuTries = 0;
+        const menuTimer = setInterval(() => {
+          menuTries++;
+          const saveItem = findSaveToPlaylistMenuItem();
+          if (saveItem) {
+            clearInterval(menuTimer);
+            saveItem.click();
+            let dlgTries = 0;
+            const dlgTimer = setInterval(() => {
+              dlgTries++;
+              const dlgInfo = findAddToPlaylistDialog();
+              if (dlgInfo) {
+                const optNodes = dlgInfo.renderer.querySelectorAll("ytmusic-playlist-add-to-option-renderer");
+                const altNodes = optNodes.length ? optNodes : dlgInfo.renderer.querySelectorAll("[role='menuitem'], tp-yt-paper-item");
+                const ready = optNodes.length > 0 || (dlgTries >= 16 && altNodes.length > 0) || dlgTries >= 30;
+                if (ready) {
+                  clearInterval(dlgTimer);
+                  const want = normPlTitle(pl.title);
+                  let matchedOpt = null;
+                  for (let i = 0; i < altNodes.length; i++) {
+                    const opt = altNodes[i];
+                    const tNode = opt.querySelector("#title, yt-formatted-string.title, .title") || opt;
+                    if (normPlTitle(tNode.textContent) === want) { matchedOpt = opt; break; }
+                  }
+                  if (!matchedOpt) {
+                    for (let i = 0; i < altNodes.length; i++) {
+                      const opt = altNodes[i];
+                      const fullTxt = normPlTitle(opt.textContent);
+                      if (fullTxt && (fullTxt === want || fullTxt.startsWith(want + " "))) { matchedOpt = opt; break; }
+                    }
+                  }
+                  if (!matchedOpt) {
+                    clearTimeout(safetyTimer);
+                    cleanup();
+                    notifyToast('Select "' + pl.title + '"', "Opened YouTube Music playlists.", false);
+                    return;
+                  }
+                  const clickTarget =
+                    matchedOpt.querySelector("button, tp-yt-paper-icon-button, #checkbox-button, #button") || matchedOpt;
+                  if (isYtmOptionSelected(matchedOpt, clickTarget)) {
+                    clearTimeout(safetyTimer);
+                    closeYtmDialog(dlgInfo);
+                    setTimeout(cleanup, 120);
+                    notifyToast('Already in "' + pl.title + '"', trackTitle, false);
+                    return;
+                  }
+                  clickTarget.click();
+                  clearTimeout(safetyTimer);
+                  setTimeout(() => {
+                    closeYtmDialog(dlgInfo);
+                    setTimeout(cleanup, 120);
+                  }, 220);
+                  notifyToast('Added to "' + pl.title + '"', trackTitle, true);
+                  return;
+                }
+              }
+              if (dlgTries >= 36) {
+                clearInterval(dlgTimer);
+                clearTimeout(safetyTimer);
+                cleanup();
+                notifyToast("Couldn't open playlists", "YouTube Music dialog timed out.", false);
+              }
+            }, 60);
+            return;
+          }
+          if (menuTries >= 24) {
+            clearInterval(menuTimer);
+            clearTimeout(safetyTimer);
+            cleanup();
+            notifyToast("Save option not found", "Could not find 'Save to playlist'.", false);
+          }
+        }, 45);
+      }, 30);
+    }
+
+    function buildOnlinePopBadge(pl) {
+      const badge = el("div", "dm-lp-pop-badge" + (pl.isLiked ? " is-liked" : ""));
+      if (pl.isLiked) {
+        badge.appendChild(makePopIcon("heart", 14));
+        return badge;
+      }
+      const src = typeof safeCover === "function" ? safeCover(pl.thumb) : (pl.thumb || "");
+      if (src) {
+        const img = el("img");
+        img.alt = "";
+        img.decoding = "async";
+        img.src = src;
+        img.onerror = () => {
+          badge.textContent = "";
+          badge.appendChild(makePopIcon("music", 14));
+        };
+        badge.appendChild(img);
+      } else {
+        badge.appendChild(makePopIcon("music", 14));
+      }
+      return badge;
+    }
+
     function renderPopover() {
       const btn = document.getElementById("dm-lp-add-current-btn");
       if (!btn || !popoverOpen) return;
       injectStyles();
+      injectCleanUiStyles();
       let pop = document.getElementById("dm-lp-popover");
       if (!pop) {
         pop = el("div");
@@ -18812,44 +21741,84 @@
         document.body.appendChild(pop);
       }
       const r = btn.getBoundingClientRect();
+      const popW = 296;
       pop.style.left =
-        Math.max(12, Math.min(window.innerWidth - 266, r.left - 110)) + "px";
-      pop.style.bottom = Math.max(16, window.innerHeight - r.top + 10) + "px";
+        Math.max(12, Math.min(window.innerWidth - popW - 12, r.left - Math.round(popW / 2) + Math.round(r.width / 2))) + "px";
+      pop.style.bottom = Math.max(16, window.innerHeight - r.top + 12) + "px";
 
       pop.textContent = "";
-      const head = el("div", "dm-lp-sb-head");
-      head.appendChild(el("strong", null, "Save to Local Playlist"));
-      const xB = el("button", "dm-lp-mini-btn", "×");
+      const head = el("div", "dm-lp-pop-head");
+      head.appendChild(el("span", "dm-lp-pop-title", "Save to Playlist"));
+      const xB = el("button", "dm-lp-pop-close");
+      xB.type = "button";
+      xB.title = "Close";
+      xB.setAttribute("aria-label", "Close");
+      xB.appendChild(makePopIcon("x", 13));
       xB.onclick = closePopover;
       head.appendChild(xB);
       pop.appendChild(head);
 
       const cur = getCurrentTrack();
       if (!cur) {
-        pop.appendChild(
-          el("div", "dm-lp-sb-empty", "No track is currently playing."),
-        );
+        pop.appendChild(el("div", "dm-lp-pop-empty", "Play a song first to save it to a playlist."));
       } else {
-        pop.appendChild(el("div", "dm-lp-tartist", cur.title));
-        store.playlists.forEach((pl) => {
-          const exists = pl.tracks.some((t) => t.videoId === cur.videoId);
-          const item = el("button", "dm-lp-sb-item");
-          item.type = "button";
-          item.appendChild(
-            el("span", "dm-lp-sb-name", (exists ? "✓ " : "+ ") + pl.name),
-          );
-          item.appendChild(
-            el("span", "dm-lp-sb-count", String(pl.tracks.length)),
-          );
-          item.onclick = () => addTrack(pl.id, cur, false);
-          pop.appendChild(item);
-        });
+        const tCard = el("div", "dm-lp-pop-track");
+        const tThumb = el("div", "dm-lp-pop-tthumb");
+        const tSrc = typeof safeCover === "function" ? safeCover(cur.thumbnail) : (cur.thumbnail || "");
+        if (tSrc) {
+          const tImg = el("img");
+          tImg.alt = "";
+          tImg.src = tSrc;
+          tImg.onerror = () => {
+            tThumb.textContent = "";
+            tThumb.appendChild(makePopIcon("music", 14));
+          };
+          tThumb.appendChild(tImg);
+        } else {
+          tThumb.appendChild(makePopIcon("music", 14));
+        }
+        const tMeta = el("div", "dm-lp-pop-tmeta");
+        tMeta.appendChild(el("span", "dm-lp-pop-tname", cur.title || "Current track"));
+        tMeta.appendChild(el("span", "dm-lp-pop-tartist", cur.artist || "Unknown artist"));
+        tCard.appendChild(tThumb);
+        tCard.appendChild(tMeta);
+        pop.appendChild(tCard);
 
-        const quickWrap = el("div", "dm-lp-row");
-        quickWrap.style.flexWrap = "nowrap";
-        const qInp = el("input", "dm-lp-input");
-        qInp.placeholder = "New playlist...";
-        const qBtn = el("button", "dm-lp-btn dm-lp-btn-accent", "+");
+        const locSec = el("div", "dm-lp-pop-sec");
+        locSec.appendChild(el("span", null, "Local Playlists"));
+        locSec.appendChild(el("span", null, String(store.playlists.length)));
+        pop.appendChild(locSec);
+
+        const list = el("div", "dm-lp-pop-list is-local");
+        if (!store.playlists.length) {
+          list.appendChild(el("div", "dm-lp-pop-empty", "No local playlists yet. Create one below."));
+        } else {
+          store.playlists.forEach((pl) => {
+            const exists = pl.tracks.some((t) => t.videoId === cur.videoId);
+            const item = el("button", "dm-lp-pop-item" + (exists ? " is-saved" : ""));
+            item.type = "button";
+            item.title = exists ? "Already in " + pl.name : "Add to " + pl.name;
+            item.appendChild(buildCoverBadge(pl, "dm-lp-pop-badge", 14));
+            const imeta = el("div", "dm-lp-pop-imeta");
+            imeta.appendChild(el("span", "dm-lp-pop-iname", pl.name));
+            imeta.appendChild(el("span", "dm-lp-pop-isub", pl.tracks.length + (pl.tracks.length === 1 ? " track" : " tracks")));
+            item.appendChild(imeta);
+            const stIc = el("span", "dm-lp-pop-state");
+            stIc.appendChild(makePopIcon(exists ? "check" : "plus", 14));
+            item.appendChild(stIc);
+            item.onclick = () => addTrack(pl.id, cur, false);
+            list.appendChild(item);
+          });
+        }
+        pop.appendChild(list);
+
+        const quickWrap = el("div", "dm-lp-pop-quick");
+        const qInp = el("input", "dm-lp-pop-inp");
+        qInp.placeholder = "New local playlist...";
+        const qBtn = el("button", "dm-lp-pop-qbtn");
+        qBtn.type = "button";
+        qBtn.title = "Create & save";
+        qBtn.appendChild(makePopIcon("plus", 15));
         const submit = () => {
           const pl = createPlaylist(qInp.value);
           if (pl) {
@@ -18858,16 +21827,71 @@
           }
         };
         qBtn.onclick = submit;
-        qInp.onkeydown = (e) => {
-          if (e.key === "Enter") submit();
-        };
+        qInp.onkeydown = (e) => { if (e.key === "Enter") submit(); };
         quickWrap.appendChild(qInp);
         quickWrap.appendChild(qBtn);
         pop.appendChild(quickWrap);
+
+        pop.appendChild(el("div", "dm-lp-pop-div"));
+        const signedOut = Boolean(document.querySelector("ytmusic-nav-bar .sign-in-link"));
+        const onlinePls = signedOut ? [] : collectOnlinePlaylistsForPopover();
+        const onSec = el("div", "dm-lp-pop-sec");
+        onSec.appendChild(el("span", null, "Online Playlists"));
+        const onRight = el("div", "dm-lp-pop-sec-right");
+        if (onlinePls.length) onRight.appendChild(el("span", null, String(onlinePls.length)));
+        if (!signedOut) {
+          const moreOnline = el("button", "dm-lp-pop-sec-btn", "More / New");
+          moreOnline.type = "button";
+          moreOnline.title = "Open full YouTube Music playlist dialog";
+          moreOnline.onclick = openYtmSaveToPlaylist;
+          onRight.appendChild(moreOnline);
+        }
+        onSec.appendChild(onRight);
+        pop.appendChild(onSec);
+
+        if (signedOut || !onlinePls.length) {
+          const onlineBtn = el("button", "dm-lp-pop-online");
+          onlineBtn.type = "button";
+          const onIc = el("span", "dm-lp-pop-online-ic");
+          onIc.appendChild(makePopIcon("globe", 15));
+          const onTxt = el("div", "dm-lp-pop-online-txt");
+          onTxt.appendChild(el("span", null, "Save to YouTube Music"));
+          onTxt.appendChild(el("span", "dm-lp-pop-online-sub", signedOut ? "Sign in to access online playlists" : "Choose or create an online playlist"));
+          onlineBtn.appendChild(onIc);
+          onlineBtn.appendChild(onTxt);
+          onlineBtn.appendChild(makePopIcon("chevRight", 14));
+          onlineBtn.onclick = openYtmSaveToPlaylist;
+          pop.appendChild(onlineBtn);
+        } else {
+          const onList = el("div", "dm-lp-pop-list is-online");
+          const likedNow = isPlayerTrackLiked();
+          onlinePls.forEach((pl) => {
+            const isSavedLiked = pl.isLiked && likedNow;
+            const item = el("button", "dm-lp-pop-item" + (isSavedLiked ? " is-saved" : ""));
+            item.type = "button";
+            item.title = pl.isLiked ? (likedNow ? "Remove from Liked Music" : "Add to Liked Music") : "Add to " + pl.title;
+            item.appendChild(buildOnlinePopBadge(pl));
+            const imeta = el("div", "dm-lp-pop-imeta");
+            imeta.appendChild(el("span", "dm-lp-pop-iname", pl.title));
+            imeta.appendChild(el("span", "dm-lp-pop-isub", pl.sub || "YouTube Music"));
+            item.appendChild(imeta);
+            const stIc = el("span", "dm-lp-pop-state");
+            stIc.appendChild(makePopIcon(isSavedLiked ? "check" : "plus", 14));
+            item.appendChild(stIc);
+            item.onclick = () => saveToYtmPlaylistByTitle(pl, cur);
+            onList.appendChild(item);
+          });
+          pop.appendChild(onList);
+        }
       }
 
-      if (statusMsg) pop.appendChild(el("div", "dm-lp-status", statusMsg));
-      const manageB = el("button", "dm-lp-btn", "Manage Local Playlists");
+      if (statusMsg && !/^Added to /.test(statusMsg)) {
+        pop.appendChild(el("div", "dm-lp-pop-status", statusMsg));
+      }
+      const manageB = el("button", "dm-lp-pop-manage");
+      manageB.type = "button";
+      manageB.appendChild(makePopIcon("settings", 13));
+      manageB.appendChild(el("span", null, "Manage Local Playlists"));
       manageB.onclick = () => openModal(selectedId);
       pop.appendChild(manageB);
     }
@@ -18884,7 +21908,7 @@
       const btn = el("button", null, "");
       btn.id = "dm-lp-add-current-btn";
       btn.type = "button";
-      btn.title = "Save to Local Playlist";
+      btn.title = "Save to Playlist";
       btn.onclick = (e) => {
         e.stopPropagation();
         popoverOpen = !popoverOpen;
@@ -19676,7 +22700,7 @@
     if (window.__dmusicAboutCleanupInstalled) return;
     window.__dmusicAboutCleanupInstalled = true;
 
-    const APP_VERSION = "2.0.0";
+    const APP_VERSION = "2.0.1";
     const RELEASES_URL = "https://github.com/DffSM/d-music/releases";
     const REPO_URL = "https://github.com/DffSM/d-music";
     const DONATE_URL = "https://github.com/sponsors/DffSM";
@@ -19697,58 +22721,224 @@
     } catch (_) {}
 
     function injectStyles() {
-      if (document.getElementById("dm-about-cleanup-css")) return;
-      const st = document.createElement("style");
+    let st = document.getElementById("dm-about-cleanup-css");
+    if (!st) {
+      st = document.createElement("style");
       st.id = "dm-about-cleanup-css";
-      st.textContent = [
-        /* Sembunyikan Album Motion FX canvas/overlay jika sempat terpasang */
-        "[id*='album-motion'], [class*='album-motion'], #ytm-album-motion-canvas { display: none !important; opacity: 0 !important; }",
-        /* Sembunyikan semua tab/panel plugin, tema, add-on di dalam drawer studio lama */
-        "#ytm-studio-drawer .ytm-studio-tabs,",
-        "#ytm-studio-drawer .ytm-studio-body,",
-        "#ytm-studio-drawer > *:not(.ytm-studio-header):not(#dm-about-panel) {",
-        "  display: none !important;",
-        "}",
-        "#dm-about-panel {",
-        "  padding: 16px;",
-        "  display: flex;",
-        "  flex-direction: column;",
-        "  gap: 12px;",
-        "  color: var(--dm-text, #f5f5f8);",
-        "  font-family: 'Segoe UI', system-ui, sans-serif;",
-        "}",
-        ".dm-about-card {",
-        "  padding: 12px 14px;",
-        "  border-radius: 12px;",
-        "  border: 1px solid var(--dm-border-subtle, rgba(255,255,255,0.12));",
-        "  background: var(--dm-surface-elevated, rgba(255,255,255,0.04));",
-        "  display: flex;",
-        "  flex-direction: column;",
-        "  gap: 6px;",
-        "}",
-        ".dm-about-title { font-size: 16px; font-weight: 700; }",
-        ".dm-about-sub { font-size: 12px; color: var(--dm-text-dim, rgba(245,245,248,0.68)); line-height: 1.45; }",
-        ".dm-about-badge {",
-        "  display: inline-block; align-self: flex-start; font-size: 11px; font-weight: 700;",
-        "  padding: 2px 8px; border-radius: 999px;",
-        "  background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 20%, transparent);",
-        "  color: var(--dm-accent, #ff2a6d);",
-        "}",
-        ".dm-about-btn {",
-        "  display: inline-flex; align-items: center; justify-content: center; gap: 6px;",
-        "  padding: 8px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600;",
-        "  cursor: pointer; text-decoration: none;",
-        "  border: 1px solid var(--dm-border-subtle, rgba(255,255,255,0.16));",
-        "  background: var(--dm-surface, #14121d); color: var(--dm-text, #f5f5f8);",
-        "}",
-        ".dm-about-btn:hover { border-color: var(--dm-accent, #ff2a6d); color: var(--dm-accent, #ff2a6d); }",
-        ".dm-about-btn-accent {",
-        "  background: var(--dm-accent, #ff2a6d); border-color: var(--dm-accent, #ff2a6d); color: #fff;",
-        "}",
-        ".dm-about-btn-accent:hover { filter: brightness(1.08); color: #fff; }",
-      ].join("\n");
       (document.head || document.documentElement).appendChild(st);
     }
+    const css = [
+      /* Sembunyikan Album Motion FX canvas/overlay jika sempat terpasang */
+      "[id*='album-motion'], [class*='album-motion'], #ytm-album-motion-canvas { display: none !important; opacity: 0 !important; }",
+
+      /* Rapikan tombol Info (i) agar selaras & semulus tombol Discord */
+      "html body #ytm-custom-titlebar #ytm-studio-trigger,",
+      "html body #ytm-custom-titlebar #dmusic-titlebar-tools #ytm-studio-trigger,",
+      "html body #dmusic-titlebar-tools #ytm-studio-trigger,",
+      "html body #ytm-studio-trigger {",
+      "  width: 24px !important;",
+      "  height: 24px !important;",
+      "  min-width: 24px !important;",
+      "  max-width: 24px !important;",
+      "  min-height: 24px !important;",
+      "  max-height: 24px !important;",
+      "  flex: 0 0 24px !important;",
+      "  padding: 0 !important;",
+      "  margin: 0 !important;",
+      "  border: 1px solid transparent !important;",
+      "  border-radius: 6px !important;",
+      "  background: transparent !important;",
+      "  box-shadow: none !important;",
+      "  outline: none !important;",
+      "  color: var(--dm-accent, #ff2a6d) !important;",
+      "  display: inline-flex !important;",
+      "  align-items: center !important;",
+      "  justify-content: center !important;",
+      "  align-self: center !important;",
+      "  vertical-align: middle !important;",
+      "  line-height: 1 !important;",
+      "  overflow: visible !important;",
+      "  cursor: pointer !important;",
+      "  pointer-events: auto !important;",
+      "  -webkit-app-region: no-drag !important;",
+      "  app-region: no-drag !important;",
+      "  transition: background-color 120ms ease, transform 120ms ease, opacity 120ms ease !important;",
+      "}",
+      "html body #dmusic-titlebar-tools #ytm-studio-trigger,",
+      "html body #ytm-custom-titlebar #dmusic-titlebar-tools #ytm-studio-trigger {",
+      "  position: relative !important;",
+      "  top: auto !important;",
+      "  right: auto !important;",
+      "  left: auto !important;",
+      "  bottom: auto !important;",
+      "  transform: none !important;",
+      "}",
+      "html body #ytm-custom-titlebar #dmusic-titlebar-tools #ytm-studio-trigger:hover,",
+      "html body #ytm-custom-titlebar #ytm-studio-trigger:hover,",
+      "html body #ytm-custom-titlebar #dmusic-titlebar-tools #ytm-studio-trigger[data-dm-about-open='1'],",
+      "html body #ytm-custom-titlebar #ytm-studio-trigger[data-dm-about-open='1'] {",
+      "  background: var(--dm-accent-soft, rgba(255, 42, 109, 0.14)) !important;",
+      "  border-color: transparent !important;",
+      "}",
+      "html body #ytm-custom-titlebar #dmusic-titlebar-tools #ytm-studio-trigger:active,",
+      "html body #ytm-custom-titlebar #ytm-studio-trigger:active {",
+      "  transform: scale(0.92) !important;",
+      "}",
+      "html body #ytm-custom-titlebar #ytm-studio-trigger:focus,",
+      "html body #ytm-custom-titlebar #ytm-studio-trigger:focus-visible {",
+      "  outline: none !important;",
+      "  border-color: transparent !important;",
+      "}",
+      "html body #ytm-custom-titlebar #ytm-studio-trigger:focus-visible {",
+      "  box-shadow: 0 0 0 1.5px var(--dm-accent, #ff2a6d) !important;",
+      "}",
+      "html body #ytm-custom-titlebar #ytm-studio-trigger svg,",
+      "html body #dmusic-titlebar-tools #ytm-studio-trigger svg {",
+      "  width: 16px !important;",
+      "  height: 16px !important;",
+      "  display: block !important;",
+      "  flex-shrink: 0 !important;",
+      "  fill: none !important;",
+      "  stroke: currentColor !important;",
+      "  pointer-events: none !important;",
+      "}",
+
+      /* Sembunyikan elemen lama drawer (termasuk header duplikat) */
+      "#ytm-studio-drawer .ytm-studio-header,",
+      "#ytm-studio-drawer .ytm-studio-tabs,",
+      "#ytm-studio-drawer .ytm-studio-body,",
+      "#ytm-studio-drawer > *:not(#dm-about-panel) {",
+      "  display: none !important;",
+      "}",
+
+      /* Floating popover card yang turun tepat dari bawah ikon (i) */
+      "html body #ytm-studio-drawer {",
+      "  position: fixed !important;",
+      "  right: auto !important;",
+      "  bottom: auto !important;",
+      "  height: auto !important;",
+      "  min-height: 0 !important;",
+      "  max-height: var(--dm-about-max-h, calc(100vh - 76px)) !important;",
+      "  width: 300px;",
+      "  padding: 0 !important;",
+      "  margin: 0 !important;",
+      "  border-radius: 14px !important;",
+      "  border: 1px solid rgba(255, 255, 255, 0.13) !important;",
+      "  background: rgba(18, 15, 25, 0.96) !important;",
+      "  backdrop-filter: blur(22px) saturate(140%) !important;",
+      "  -webkit-backdrop-filter: blur(22px) saturate(140%) !important;",
+      "  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.56), 0 4px 14px rgba(0, 0, 0, 0.36) !important;",
+      "  overflow: visible !important;",
+      "  z-index: 2147483645 !important;",
+      "  transform-origin: var(--dm-about-arrow-x, 50%) -7px !important;",
+      "  transform: translateY(-10px) scale(0.92) !important;",
+      "  opacity: 0 !important;",
+      "  visibility: hidden !important;",
+      "  pointer-events: none !important;",
+      "  transition: opacity 170ms cubic-bezier(0.22, 1, 0.36, 1), transform 210ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 180ms !important;",
+      "}",
+      "html body #ytm-studio-drawer[data-dm-about-open='1'] {",
+      "  transform: translateY(0) scale(1) !important;",
+      "  opacity: 1 !important;",
+      "  visibility: visible !important;",
+      "  pointer-events: auto !important;",
+      "  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 230ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s !important;",
+      "}",
+      "html body #ytm-studio-drawer::before {",
+      "  content: '' !important;",
+      "  position: absolute !important;",
+      "  top: -5px !important;",
+      "  left: calc(var(--dm-about-arrow-x, 50%) - 5px) !important;",
+      "  width: 10px !important;",
+      "  height: 10px !important;",
+      "  transform: rotate(45deg) !important;",
+      "  background: rgba(18, 15, 25, 0.96) !important;",
+      "  border-top: 1px solid rgba(255, 255, 255, 0.13) !important;",
+      "  border-left: 1px solid rgba(255, 255, 255, 0.13) !important;",
+      "  border-right: none !important;",
+      "  border-bottom: none !important;",
+      "  border-top-left-radius: 2px !important;",
+      "  pointer-events: none !important;",
+      "  z-index: 1 !important;",
+      "}",
+
+      /* Light Mode (Warm Cream) */
+      "html[data-dmusic-theme='light'] body #ytm-studio-drawer,",
+      "body[data-dmusic-theme='light'] #ytm-studio-drawer {",
+      "  background: rgba(250, 246, 240, 0.97) !important;",
+      "  border-color: rgba(31, 27, 24, 0.13) !important;",
+      "  box-shadow: 0 18px 42px rgba(31, 27, 24, 0.16), 0 4px 14px rgba(31, 27, 24, 0.08) !important;",
+      "}",
+      "html[data-dmusic-theme='light'] body #ytm-studio-drawer::before,",
+      "body[data-dmusic-theme='light'] #ytm-studio-drawer::before {",
+      "  background: rgba(250, 246, 240, 0.97) !important;",
+      "  border-top-color: rgba(31, 27, 24, 0.13) !important;",
+      "  border-left-color: rgba(31, 27, 24, 0.13) !important;",
+      "}",
+
+      /* Isi popover ringkas & rapi */
+      "#dm-about-panel {",
+      "  position: relative !important;",
+      "  z-index: 2 !important;",
+      "  padding: 12px !important;",
+      "  max-height: var(--dm-about-max-h, calc(100vh - 76px)) !important;",
+      "  overflow-y: auto !important;",
+      "  border-radius: 14px !important;",
+      "  display: flex;",
+      "  flex-direction: column;",
+      "  gap: 9px;",
+      "  color: var(--dm-text, #f5f5f8);",
+      "  font-family: 'Segoe UI', system-ui, sans-serif;",
+      "}",
+      ".dm-about-card {",
+      "  padding: 11px 12px;",
+      "  border-radius: 10px;",
+      "  border: 1px solid var(--dm-border-subtle, rgba(255,255,255,0.10));",
+      "  background: var(--dm-surface-elevated, rgba(255,255,255,0.04));",
+      "  display: flex;",
+      "  flex-direction: column;",
+      "  gap: 5px;",
+      "}",
+      "html[data-dmusic-theme='light'] body .dm-about-card,",
+      "body[data-dmusic-theme='light'] .dm-about-card {",
+      "  border-color: rgba(31, 27, 24, 0.10);",
+      "  background: rgba(31, 27, 24, 0.035);",
+      "}",
+      ".dm-about-title { font-size: 15px; font-weight: 700; }",
+      ".dm-about-sub { font-size: 11.5px; color: var(--dm-text-dim, rgba(245,245,248,0.68)); line-height: 1.42; }",
+      "html[data-dmusic-theme='light'] body .dm-about-sub,",
+      "body[data-dmusic-theme='light'] .dm-about-sub {",
+      "  color: rgba(31, 27, 24, 0.66);",
+      "}",
+      ".dm-about-badge {",
+      "  display: inline-block; align-self: flex-start; font-size: 10.5px; font-weight: 700;",
+      "  padding: 2px 8px; border-radius: 999px;",
+      "  background: color-mix(in srgb, var(--dm-accent, #ff2a6d) 20%, transparent);",
+      "  color: var(--dm-accent, #ff2a6d);",
+      "}",
+      ".dm-about-btn {",
+      "  display: inline-flex; align-items: center; justify-content: center; gap: 6px;",
+      "  padding: 7px 10px; border-radius: 8px; font-size: 12px; font-weight: 600;",
+      "  cursor: pointer; text-decoration: none;",
+      "  border: 1px solid var(--dm-border-subtle, rgba(255,255,255,0.14));",
+      "  background: var(--dm-surface, #14121d); color: var(--dm-text, #f5f5f8);",
+      "  transition: border-color 120ms ease, color 120ms ease, filter 120ms ease, transform 100ms ease;",
+      "}",
+      "html[data-dmusic-theme='light'] body .dm-about-btn:not(.dm-about-btn-accent),",
+      "body[data-dmusic-theme='light'] .dm-about-btn:not(.dm-about-btn-accent) {",
+      "  border-color: rgba(31, 27, 24, 0.14);",
+      "  background: #ffffff;",
+      "  color: #1f1b18;",
+      "}",
+      ".dm-about-btn:hover { border-color: var(--dm-accent, #ff2a6d); color: var(--dm-accent, #ff2a6d); }",
+      ".dm-about-btn:active { transform: scale(0.97); }",
+      ".dm-about-btn-accent {",
+      "  background: var(--dm-accent, #ff2a6d); border-color: var(--dm-accent, #ff2a6d); color: #fff;",
+      "}",
+      ".dm-about-btn-accent:hover { filter: brightness(1.08); color: #fff; }",
+    ].join("\n");
+    if (st.textContent !== css) st.textContent = css;
+  }
 
     function openExternal(url) {
       try {
@@ -19855,28 +23045,217 @@
       drawer.appendChild(panel);
     }
 
-    function relabelStudioButton() {
+    let aboutStyleSyncing = false;
+  let aboutGlobalBound = false;
+
+  function normalizeInfoButton(btn) {
+    if (!btn) return;
+    [
+      "height",
+      "min-height",
+      "max-height",
+      "width",
+      "min-width",
+      "max-width",
+      "padding",
+      "margin",
+      "border",
+      "border-width",
+      "border-color",
+      "border-style",
+      "border-radius",
+      "background",
+      "background-color",
+      "box-shadow",
+      "outline",
+      "color",
+      "line-height",
+      "flex",
+    ].forEach((prop) => {
+      if (btn.style.getPropertyPriority(prop) === "important") {
+        btn.style.removeProperty(prop);
+      }
+    });
+  }
+
+  function positionAboutPopover(drawer, btn) {
+    if (!drawer || !btn) return;
+    const btnRect = btn.getBoundingClientRect();
+    if (btnRect.width <= 0 || btnRect.height <= 0) return;
+
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+    const margin = 12;
+    const cardW = Math.min(300, Math.max(240, vw - margin * 2));
+    const iconCenterX = btnRect.left + btnRect.width / 2;
+
+    let leftPx = Math.round(iconCenterX - cardW / 2);
+    leftPx = Math.max(margin, Math.min(leftPx, vw - cardW - margin));
+
+    const bar = document.getElementById("ytm-custom-titlebar");
+    const barBottom = bar ? bar.getBoundingClientRect().bottom : btnRect.bottom;
+    const topPx = Math.round(Math.max(btnRect.bottom, barBottom) + 8);
+    const arrowX = Math.round(Math.max(20, Math.min(cardW - 20, iconCenterX - leftPx)));
+    const maxH = Math.max(200, vh - topPx - 14);
+
+    aboutStyleSyncing = true;
+    try {
+      drawer.style.setProperty("width", cardW + "px", "important");
+      drawer.style.setProperty("left", leftPx + "px", "important");
+      drawer.style.setProperty("top", topPx + "px", "important");
+      drawer.style.setProperty("--dm-about-arrow-x", arrowX + "px");
+      drawer.style.setProperty("--dm-about-max-h", maxH + "px");
+    } finally {
+      aboutStyleSyncing = false;
+    }
+  }
+
+  function setAboutPopoverOpen(drawer, btn, open) {
+    if (!drawer) return;
+    const trigger = btn || document.getElementById("ytm-studio-trigger");
+    if (open && trigger) {
+      positionAboutPopover(drawer, trigger);
+      void drawer.offsetWidth;
+    }
+    drawer.dataset.dmAboutOpen = open ? "1" : "0";
+    if (trigger) {
+      trigger.setAttribute("data-dm-about-open", open ? "1" : "0");
+      trigger.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    aboutStyleSyncing = true;
+    try {
+      drawer.style.right = open ? "0px" : "-360px";
+    } finally {
+      aboutStyleSyncing = false;
+    }
+  }
+
+  function bindAboutPopoverGlobalHandlers() {
+    if (aboutGlobalBound) return;
+    aboutGlobalBound = true;
+
+    document.addEventListener(
+      "mousedown",
+      (ev) => {
+        const target = ev.target;
+        if (!target || !target.closest) return;
+        if (target.closest("#ytm-studio-trigger")) {
+          ev.stopPropagation();
+        }
+      },
+      true,
+    );
+
+    document.addEventListener(
+      "click",
+      (ev) => {
+        const target = ev.target;
+        if (!target || !target.closest) return;
+        const trigger = target.closest("#ytm-studio-trigger");
+        if (trigger) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (typeof ev.stopImmediatePropagation === "function") {
+            ev.stopImmediatePropagation();
+          }
+          const drawer = document.getElementById("ytm-studio-drawer");
+          if (drawer) {
+            const nextOpen = drawer.dataset.dmAboutOpen !== "1";
+            setAboutPopoverOpen(drawer, trigger, nextOpen);
+            trigger.blur();
+          }
+          return;
+        }
+        if (target.closest("#ytm-studio-drawer .ytm-drawer-close")) {
+          const drawer = document.getElementById("ytm-studio-drawer");
+          if (drawer) setAboutPopoverOpen(drawer, null, false);
+        }
+      },
+      true,
+    );
+
+    document.addEventListener(
+      "pointerdown",
+      (ev) => {
+        const drawer = document.getElementById("ytm-studio-drawer");
+        if (!drawer || drawer.dataset.dmAboutOpen !== "1") return;
+        const target = ev.target;
+        if (target && target.closest) {
+          if (target.closest("#ytm-studio-drawer")) return;
+          if (target.closest("#ytm-studio-trigger")) return;
+        }
+        setAboutPopoverOpen(drawer, null, false);
+      },
+      true,
+    );
+
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape") return;
+      const drawer = document.getElementById("ytm-studio-drawer");
+      if (drawer && drawer.dataset.dmAboutOpen === "1") {
+        setAboutPopoverOpen(drawer, null, false);
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      const drawer = document.getElementById("ytm-studio-drawer");
       const btn = document.getElementById("ytm-studio-trigger");
-      if (btn) {
-        btn.title = "About D-Music";
-        btn.setAttribute("aria-label", "About D-Music");
+      if (drawer && btn && drawer.dataset.dmAboutOpen === "1") {
+        positionAboutPopover(drawer, btn);
+      }
+    });
+  }
+
+  function observeDrawerState(drawer) {
+    if (!drawer || drawer.__dmAboutStateObserved) return;
+    drawer.__dmAboutStateObserved = true;
+    if (!drawer.dataset.dmAboutOpen) {
+      const initOpen = drawer.style.right === "0px";
+      setAboutPopoverOpen(drawer, null, initOpen);
+    }
+    if (typeof MutationObserver !== "function") return;
+    const obs = new MutationObserver(() => {
+      if (aboutStyleSyncing) return;
+      const wantOpen = drawer.style.right === "0px";
+      const isOpen = drawer.dataset.dmAboutOpen === "1";
+      if (wantOpen !== isOpen) {
+        setAboutPopoverOpen(drawer, null, wantOpen);
+      }
+    });
+    obs.observe(drawer, { attributes: true, attributeFilter: ["style"] });
+    drawer.__dmAboutStateObs = obs;
+  }
+
+  function relabelStudioButton() {
+    const btn = document.getElementById("ytm-studio-trigger");
+    if (btn) {
+      normalizeInfoButton(btn);
+      btn.title = "About D-Music";
+      btn.setAttribute("aria-label", "About D-Music");
+      if (!btn.hasAttribute("aria-expanded")) {
+        btn.setAttribute("aria-expanded", "false");
       }
     }
+  }
 
-    function sync() {
-      if (document.hidden) return;
-      injectStyles();
-      relabelStudioButton();
-      const drawer = document.getElementById("ytm-studio-drawer");
-      if (drawer) buildAboutPanel(drawer);
+  function sync() {
+    if (document.hidden) return;
+    injectStyles();
+    bindAboutPopoverGlobalHandlers();
+    relabelStudioButton();
+    const drawer = document.getElementById("ytm-studio-drawer");
+    if (drawer) {
+      buildAboutPanel(drawer);
+      observeDrawerState(drawer);
     }
+  }
 
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", sync, { once: true });
-    } else {
-      sync();
-    }
-    setInterval(sync, 900);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", sync, { once: true });
+  } else {
+    sync();
+  }
+  setInterval(sync, 900);
   } catch (err) {
     console.warn("[D-Music About & Cleanup Error]", err);
   }
@@ -20739,3 +24118,35 @@
   }
 })();
 /* === DMUSIC_THEME_TOGGLE_END === */
+
+/* === DMUSIC_PB_READY_WATCHER_START === */
+;(function pbReadyWatcherBoot() {
+  try {
+    if (window.top !== window.self) return;
+    if (window.__dmusicPbReadyWatcher) return;
+    window.__dmusicPbReadyWatcher = true;
+    function checkPbReady() {
+      const pb = document.querySelector("ytmusic-player-bar#player-bar, ytmusic-player-bar");
+      if (!pb) return;
+      const titleEl = pb.querySelector(".title, yt-formatted-string.title");
+      const bylineEl = pb.querySelector(".byline, .subtitle");
+      const imgEl = pb.querySelector("img.image, img");
+      const hasTitle = !!(titleEl && titleEl.textContent && titleEl.textContent.trim().length > 0);
+      const hasByline = !!(bylineEl && bylineEl.textContent && bylineEl.textContent.trim().length > 0);
+      const hasImg = !!(imgEl && imgEl.getAttribute("src"));
+      const ready = hasTitle || (hasByline && hasImg);
+      if (ready) {
+        pb.classList.add("dmusic-pb-ready");
+      } else {
+        pb.classList.remove("dmusic-pb-ready");
+      }
+    }
+    setInterval(checkPbReady, 120);
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", checkPbReady, { once: true });
+    } else {
+      checkPbReady();
+    }
+  } catch (_) {}
+})();
+/* === DMUSIC_PB_READY_WATCHER_END === */
