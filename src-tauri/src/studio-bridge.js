@@ -366,8 +366,9 @@
       setTimeout(retryMount, 4);
     }
 
+    /* DMUSIC_BG_CPU_V5_L369 */
     setInterval(() => {
-      if (!document.hidden && revealed) savePaletteSnapshot();
+      if (!document.hidden && !window.__dmusicInTray && revealed) savePaletteSnapshot();
     }, 4000);
   } catch (_) {
     try {
@@ -793,7 +794,9 @@
       });
   }
 
+  /* DMUSIC_BG_CPU_V3_OBS_COMPENSATE */
   const observer = new MutationObserver((mutations) => {
+    if (document.hidden || window.__dmusicInTray) return;
     for (let i = 0; i < mutations.length; i++) {
       const m = mutations[i];
       const target = m.target;
@@ -1051,7 +1054,8 @@
       once: true,
     });
   }
-  setInterval(syncAdblockStyles, 1500);
+  /* DMUSIC_BG_CPU_V5_L1056 */
+  setInterval(() => { if (document.hidden || window.__dmusicInTray) return; syncAdblockStyles(); }, 1500);
 })();
 /* === YTM_ROOT_ADBLOCK_END === */
 
@@ -1489,12 +1493,10 @@
 
     if (window.__ytmLyricsSyncTimer) clearInterval(window.__ytmLyricsSyncTimer);
     window.__ytmLyricsSyncTimer = setInterval(() => {
-      if (
-        !isFullScreenLyricsVisible() &&
-        !document.getElementById("ytm-fallback-synced-lyrics-box")?.style
-          .display === "block"
-      ) {
-      }
+      /* DMUSIC_BG_CPU_V3_LYRICS_TIMER */
+      if (document.hidden || window.__dmusicInTray) return;
+      const __dmFbBox = document.getElementById("ytm-fallback-synced-lyrics-box");
+      if (!isFullScreenLyricsVisible() && !(__dmFbBox && __dmFbBox.style && __dmFbBox.style.display === "block")) return;
       const video = document.querySelector("video");
       if (!video) return;
       const cur = video.currentTime || 0;
@@ -1520,7 +1522,9 @@
     isHydratingLyrics = false;
   }
 
+  /* DMUSIC_BG_CPU_V3_HYDRATE */
   setInterval(() => {
+    if (document.hidden || window.__dmusicInTray) return;
     tryHydrateMissingLyricsOverlay(false);
   }, 800);
 
@@ -2000,6 +2004,25 @@
       return btn;
     }
 
+    /* DMUSIC_TRAY_BTN_V1 */
+    winControls.appendChild(
+      mkWinBtn(["M6 6l12 12", "M18 11v7h-7"], "Minimize to Tray", false, () => {
+        try {
+          if (document.activeElement && typeof document.activeElement.blur === "function") {
+            document.activeElement.blur();
+          }
+        } catch (_) {}
+        try {
+          if (typeof window.__dmusicSetTrayMode === "function") {
+            window.__dmusicSetTrayMode(true);
+          }
+        } catch (_) {}
+        const w = getTauriWin();
+        if (w && typeof w.hide === "function") {
+          w.hide().catch(() => {});
+        }
+      }),
+    );
     winControls.appendChild(
       mkWinBtn(["M5 12h14"], "Minimize", false, () => {
         const w = getTauriWin();
@@ -2496,7 +2519,7 @@
       }
     }
     mountNavButtons();
-    setInterval(mountNavButtons, 1000);
+    setInterval(() => { if (document.hidden || window.__dmusicInTray) return; mountNavButtons(); }, 1000);
     document.body.appendChild(drawer);
 
     const state = await studioAPI.getState();
@@ -2637,8 +2660,9 @@
 
     applyThemeColors(cfg.activeTheme, currentRgb);
 
+    /* DMUSIC_BG_CPU_V5_L2661 */
     setInterval(async () => {
-      if (document.hidden || cfg.activeTheme !== "dynamic-album") return;
+      if (document.hidden || window.__dmusicInTray || cfg.activeTheme !== "dynamic-album") return;
       const thumbEl = document.querySelector("ytmusic-player-bar img.image");
       if (
         thumbEl &&
@@ -2654,11 +2678,13 @@
 
     syncUpgradeVisibility(cfg.layout.hideUpgrade);
     let upgradeSyncScheduled = false;
+    /* DMUSIC_BG_CPU_V6_NAV_OBS */
     const navObserver = new MutationObserver(() => {
-      if (upgradeSyncScheduled || document.hidden) return;
+      if (upgradeSyncScheduled || document.hidden || window.__dmusicInTray) return;
       upgradeSyncScheduled = true;
       setTimeout(() => {
         upgradeSyncScheduled = false;
+        if (document.hidden || window.__dmusicInTray) return;
         syncUpgradeVisibility(cfg.layout.hideUpgrade);
       }, 500);
     });
@@ -4070,7 +4096,9 @@
     busy = false;
   }
 
+  /* DMUSIC_BG_CPU_V3_FS_SYNC */
   setInterval(() => {
+    if (document.hidden || window.__dmusicInTray) return;
     syncFullScreenExperience();
 
     const panel = document.getElementById("ytm-synced-lyrics-panel");
@@ -4342,11 +4370,11 @@
     });
   }
 
-  const obs = new MutationObserver(() => upgradeCustomButtons());
+  const obs = new MutationObserver(() => { if (document.hidden || window.__dmusicInTray) return; upgradeCustomButtons(); });
   if (document.documentElement) {
     obs.observe(document.documentElement, { childList: true, subtree: true });
   }
-  setInterval(upgradeCustomButtons, 800);
+  setInterval(() => { if (document.hidden || window.__dmusicInTray) return; upgradeCustomButtons(); }, 800);
 })();
 /* === YTM_CUSTOM_ICONS_END === */
 
@@ -4676,9 +4704,17 @@
     window.addEventListener("DOMContentLoaded", runAll, { once: true });
   }
 
+  /* DMUSIC_BG_CPU_V3_POLISH_OBS */
+  let __dmPolishObsTimer = null;
   const obs = new MutationObserver(() => {
-    polishStudioDrawer();
-    fixFooterBarScaleGap();
+    if (document.hidden || window.__dmusicInTray) return;
+    if (__dmPolishObsTimer) return;
+    __dmPolishObsTimer = setTimeout(() => {
+      __dmPolishObsTimer = null;
+      if (document.hidden || window.__dmusicInTray) return;
+      polishStudioDrawer();
+      fixFooterBarScaleGap();
+    }, 160);
   });
   if (document.documentElement) {
     obs.observe(document.documentElement, {
@@ -4688,9 +4724,90 @@
       attributeFilter: ["style", "class"],
     });
   }
-  setInterval(runAll, 400);
+  setInterval(() => {
+    if (document.hidden || window.__dmusicInTray) return;
+    runAll();
+  }, 400);
 })();
 /* === YTM_CUSTOMIZER_POLISH_END === */
+
+/* === DMUSIC_TRAY_IDLE_OPT_V1 === */
+(function () {
+  if (window.__dmusicTrayIdleInstalled) return;
+  window.__dmusicTrayIdleInstalled = true;
+  window.__dmusicInTray = false;
+
+  function ensureIdleStyle() {
+    if (document.getElementById("dmusic-bg-idle-style")) return;
+    const st = document.createElement("style");
+    st.id = "dmusic-bg-idle-style";
+    st.textContent = [
+      "html[data-dmusic-bg-idle='1'] *, html[data-dmusic-bg-idle='1'] *::before, html[data-dmusic-bg-idle='1'] *::after { animation-play-state: paused !important; transition-duration: 0ms !important; }",
+      "html[data-dmusic-bg-idle='1'] #ytm-lrc-stage-bg, html[data-dmusic-bg-idle='1'] #ytm-lrc-stage, html[data-dmusic-bg-idle='1'] tp-yt-iron-overlay-backdrop { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }",
+      "html[data-dmusic-bg-idle='1'] #ytm-lrc-stage-bg { filter: none !important; opacity: 0 !important; }",
+      /* DMUSIC_TRAY_IDLE_OPT_V2 */
+      "html[data-dmusic-bg-idle='1'] *, html[data-dmusic-bg-idle='1'] *::before, html[data-dmusic-bg-idle='1'] *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; will-change: auto !important; }"
+    ].join("\n");
+    const target = document.head || document.documentElement;
+    if (!target) {
+      if (!window.__dmusicIdleStylePending) {
+        window.__dmusicIdleStylePending = true;
+        document.addEventListener("DOMContentLoaded", () => {
+          window.__dmusicIdleStylePending = false;
+          ensureIdleStyle();
+        }, { once: true });
+      }
+      return;
+    }
+    target.appendChild(st);
+  }
+
+  function setIdle(idle) {
+    const root = document.documentElement;
+    if (!root) return;
+    if (idle) {
+      ensureIdleStyle();
+      root.setAttribute("data-dmusic-bg-idle", "1");
+    } else {
+      root.removeAttribute("data-dmusic-bg-idle");
+    }
+  }
+
+  function __dmIsMediaPlaying() {
+    const vids = document.querySelectorAll("video");
+    for (let i = 0; i < vids.length; i++) {
+      if (!vids[i].paused && !vids[i].ended) return true;
+    }
+    return false;
+  }
+  window.__dmInvokeTrayMemory = function (inTray, isPlaying) {
+    try {
+      const payload = typeof isPlaying === "boolean" ? { inTray: !!inTray, isPlaying } : { inTray: !!inTray };
+      const tauri = window.__TAURI__;
+      if (tauri && tauri.core && typeof tauri.core.invoke === "function") {
+        tauri.core.invoke("ytm_set_tray_memory", payload).catch(() => {});
+      } else if (tauri && typeof tauri.invoke === "function") {
+        tauri.invoke("ytm_set_tray_memory", payload).catch(() => {});
+      }
+    } catch (_) {}
+  };
+  window.__dmusicSetTrayMode = function (inTray) {
+    const next = !!inTray;
+    window.__dmusicInTray = next;
+    setIdle(next);
+    window.__dmInvokeTrayMemory(next, next ? __dmIsMediaPlaying() : null);
+  };
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      setIdle(true);
+    } else if (!window.__dmusicInTray) {
+      setIdle(false);
+    }
+  });
+  ensureIdleStyle();
+})();
+/* === DMUSIC_TRAY_IDLE_OPT_V1_END === */
 
 /* === YTM_FORCE_EXIT_START === */
 (function () {
@@ -4776,6 +4893,10 @@
   function pushPlayingState(isPlaying) {
     if (lastSentState === isPlaying) return;
     lastSentState = isPlaying;
+    /* DMUSIC_TRAY_SYNC_PLAYING */
+    if (window.__dmusicInTray && typeof window.__dmInvokeTrayMemory === "function") {
+      window.__dmInvokeTrayMemory(true, !!isPlaying);
+    }
 
     const tauri = window.__TAURI__;
     if (tauri && tauri.event && typeof tauri.event.emit === "function") {
@@ -4838,7 +4959,15 @@
     pushPlayingState(detectIsPlayingNow());
   }
 
-  setInterval(bindVideoEvents, 250);
+  /* DMUSIC_BG_CPU_V5_L4931 */
+  let __dmBindVidSkip = 0;
+  setInterval(() => {
+    if (document.hidden || window.__dmusicInTray) {
+      if (++__dmBindVidSkip < 8) return;
+      __dmBindVidSkip = 0;
+    }
+    bindVideoEvents();
+  }, 250);
 })();
 /* === YTM_TASKBAR_SYNC_END === */
 
@@ -5508,8 +5637,9 @@
     );
   }
 
+  /* DMUSIC_BG_CPU_V5_L5601 */
   setInterval(() => {
-    if (!document.hidden) syncMotionObserver();
+    if (!document.hidden && !window.__dmusicInTray) syncMotionObserver();
   }, 320);
 })();
 
@@ -5749,8 +5879,9 @@
     }
   }
 
+  /* DMUSIC_BG_CPU_V5_L5842 */
   setInterval(() => {
-    if (document.hidden) return;
+    if (document.hidden || window.__dmusicInTray) return;
     cleanWatchPageStrayOverlay();
     injectMotionControlsInDrawer();
     const wrapEl = document.getElementById("ytm-album-motion-preset-wrap");
@@ -6153,8 +6284,9 @@
     }
   }
 
+  /* DMUSIC_BG_CPU_V5_L6246 */
   setInterval(() => {
-    if (!document.hidden) syncPrecisionFloatingBar();
+    if (!document.hidden && !window.__dmusicInTray) syncPrecisionFloatingBar();
   }, 120);
   document.addEventListener(
     "pointermove",
@@ -6303,8 +6435,9 @@
   }
 
   setTimeout(syncDrawerElements, 400);
+  /* DMUSIC_BG_CPU_V5_L6396 */
   setInterval(() => {
-    if (document.hidden) return;
+    if (document.hidden || window.__dmusicInTray) return;
     const d = document.getElementById("ytm-studio-drawer");
     if (d && d.style.right === "0px") syncDrawerElements();
   }, 450);
@@ -8468,8 +8601,10 @@
       }
     }
 
-    setInterval(checkSongAndLoadLyrics, 700);
+    setInterval(() => { if (document.hidden || window.__dmusicInTray) return; checkSongAndLoadLyrics(); }, 700);
+    /* DMUSIC_BG_CPU_V5_L8562 */
     setInterval(() => {
+      if (document.hidden || window.__dmusicInTray) return;
       if (isStageOpen) {
         syncLyricsHighlight(false);
       }
@@ -9182,8 +9317,9 @@
   });
 
   // Pantau pemutaran lagu aktif (tetap berjalan walau aplikasi diminimize ke tray)
+  /* DMUSIC_BG_CPU_V5_L9275 */
   setInterval(() => {
-    syncPlayedHistoryPluginVisibility();
+    if (!document.hidden && !window.__dmusicInTray) syncPlayedHistoryPluginVisibility();
     if (!isPlayedHistoryPluginEnabled()) return;
     if (!historyLoaded) return;
     const video = document.querySelector("video");
@@ -9681,8 +9817,9 @@
     setTimeout(ensureDiscordToolbarBtn, ms);
   });
   
+  /* DMUSIC_BG_CPU_V5_L9774 */
   setInterval(function () {
-    ensureDiscordToolbarBtn();
+    if (!document.hidden && !window.__dmusicInTray) ensureDiscordToolbarBtn();
     bindVideoListeners();
     tickDiscordPresence(false);
   }, 2000);
@@ -11319,6 +11456,18 @@
       const settingsBtnEl = document.querySelector(
         "ytmusic-nav-bar ytmusic-settings-button",
       );
+      /* DMUSIC_AVATAR_FIX_V1 */
+      const hasAccountMenu = Boolean(settingsBtnEl && !nativeSignIn);
+      document.documentElement.classList.toggle(
+        "dmusic-has-account-menu",
+        hasAccountMenu,
+      );
+      if (
+        hasAccountMenu &&
+        settingsBtnEl.getAttribute("data-dm-hide-topbar-dots") === "1"
+      ) {
+        settingsBtnEl.removeAttribute("data-dm-hide-topbar-dots");
+      }
       const nativeAvImg = settingsBtnEl
         ? settingsBtnEl.querySelector(
             "yt-img-shadow img#img, yt-img-shadow img, img.yt-img-shadow, img",
@@ -11572,11 +11721,11 @@
             "  padding: 0 !important;",
             "  pointer-events: none !important;",
             "}",
-            "ytmusic-nav-bar .left-content a, #dmusic-brand-badge { display: none !important; }",
-            "ytmusic-nav-bar .left-content { min-width: auto !important; width: auto !important; padding-right: 4px !important; }",
+            "ytmusic-nav-bar .left-content a:not(ytmusic-search-box a), #dmusic-brand-badge { display: none !important; }",
+            "ytmusic-nav-bar .left-content:not(ytmusic-search-box .left-content):not(ytmusic-search-suggestion .left-content) { min-width: auto !important; width: auto !important; padding-right: 4px !important; }",
             "ytmusic-nav-bar .sign-in-link, ytmusic-nav-bar a.sign-in-link { display: none !important; }",
-            "html.dmusic-has-avatar-proxy ytmusic-nav-bar ytmusic-settings-button { position: fixed !important; right: auto !important; bottom: auto !important; opacity: 0 !important; pointer-events: none !important; width: 24px !important; height: 24px !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; z-index: 1 !important; }",
-            "html.dmusic-has-avatar-proxy ytmusic-nav-bar ytmusic-settings-button tp-yt-paper-icon-button, html.dmusic-has-avatar-proxy ytmusic-nav-bar ytmusic-settings-button button { width: 24px !important; height: 24px !important; margin: 0 !important; padding: 0 !important; }",
+            "html.dmusic-has-account-menu ytmusic-nav-bar ytmusic-settings-button:not([id^='dmusic-']):not([id^='ytm-']), html.dmusic-has-avatar-proxy ytmusic-nav-bar ytmusic-settings-button:not([id^='dmusic-']):not([id^='ytm-']) { display: inline-flex !important; visibility: visible !important; position: fixed !important; right: auto !important; bottom: auto !important; opacity: 0 !important; pointer-events: none !important; width: 24px !important; height: 24px !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; z-index: 1 !important; }",
+            "html.dmusic-has-account-menu ytmusic-nav-bar ytmusic-settings-button tp-yt-paper-icon-button, html.dmusic-has-account-menu ytmusic-nav-bar ytmusic-settings-button button, html.dmusic-has-avatar-proxy ytmusic-nav-bar ytmusic-settings-button tp-yt-paper-icon-button, html.dmusic-has-avatar-proxy ytmusic-nav-bar ytmusic-settings-button button { width: 24px !important; height: 24px !important; margin: 0 !important; padding: 0 !important; }",
             "#dmusic-titlebar-avatar-btn { width: 24px; height: 24px; min-width: 24px; max-width: 24px; padding: 0; margin: 0 0 0 2px; border-radius: 50%; border: 1.5px solid var(--dm-border); background: var(--dm-surface); display: none; align-items: center; justify-content: center; overflow: hidden; cursor: pointer; flex-shrink: 0; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25); transition: border-color 0.12s ease, box-shadow 0.12s ease, transform 0.08s ease; }",
             "#dmusic-titlebar-avatar-btn:hover { border-color: var(--dm-accent); box-shadow: 0 0 0 2px var(--dm-accent-soft); }",
             "#dmusic-titlebar-avatar-btn:active { transform: scale(0.92); }",
@@ -11788,7 +11937,8 @@
             "ytmusic-search-box[has-focus] .search-box, ytmusic-search-box .search-box:focus-within { border-color: var(--dm-accent) !important; box-shadow: 0 0 0 3px var(--dm-accent-soft) !important; }",
             "ytmusic-search-box input { color: var(--dm-text) !important; }",
             "ytmusic-search-box input::placeholder { color: var(--dm-text-muted) !important; }",
-            "ytmusic-search-box #suggestion-list, ytmusic-search-suggestions-section { background: var(--dm-surface-elevated) !important; border: 1px solid var(--dm-border) !important; border-radius: 12px !important; box-shadow: var(--dm-shadow) !important; }",
+            "ytmusic-search-box #suggestion-list { background: var(--dm-surface-elevated) !important; border: 1px solid var(--dm-border) !important; border-radius: 12px !important; box-shadow: var(--dm-shadow) !important; }",
+            "ytmusic-search-box ytmusic-search-suggestions-section { background: transparent !important; border: none !important; border-radius: 0 !important; box-shadow: none !important; }",
             "ytmusic-search-suggestion { color: var(--dm-text) !important; }",
             "ytmusic-search-suggestion:hover, ytmusic-search-suggestion[selected] { background: var(--dm-accent-soft) !important; }",
 
@@ -13815,10 +13965,12 @@
         setTimeout(applyGoogleAuthTheme, 1400);
         setTimeout(applyGoogleAuthTheme, 2600);
         let authTimer = 0;
+        /* DMUSIC_BG_CPU_V6_AUTH_OBS */
         const authObs = new MutationObserver(() => {
-          if (authTimer) return;
+          if (document.hidden || window.__dmusicInTray || authTimer) return;
           authTimer = setTimeout(() => {
             authTimer = 0;
+            if (document.hidden || window.__dmusicInTray) return;
             applyGoogleAuthTheme();
           }, 180);
         });
@@ -13899,8 +14051,9 @@
       window.__dmusicSyncRightPanel(window.__dmusicRightPanelEnabled);
       ensureBrandAndThemeControls(true);
 
+      /* DMUSIC_BG_CPU_V5_L14005 */
       setInterval(() => {
-        if (document.hidden) return;
+        if (document.hidden || window.__dmusicInTray) return;
         bindVideoEvents();
         const meta = getNowPlayingMeta();
         if (meta.hasTrack) state.noTrackSince = 0;
@@ -13919,8 +14072,9 @@
         if (desiredMode === "split") syncDockLikeButtonState();
       }, 200);
 
+      /* DMUSIC_BG_CPU_V5_L14025 */
       setInterval(() => {
-        if (document.hidden) return;
+        if (document.hidden || window.__dmusicInTray) return;
         ensureBrandAndThemeControls(false);
         collapseDefaultWatchPageImmediately();
         ensureWatchLyricsFallback();
@@ -14603,7 +14757,9 @@
             typeof MutationObserver !== "undefined"
           ) {
             layoutStyleObserverInstalled = true;
+            /* DMUSIC_BG_CPU_V4_STYLE_OBS */
             const styleObs = new MutationObserver(() => {
+              if (document.hidden || window.__dmusicInTray) return;
               if (!applyingLayoutInline) scheduleLayoutSync();
             });
             styleObs.observe(layout, {
@@ -15277,9 +15433,9 @@
             "html.dmusic-has-left-panel #mini-guide-background {",
             "  display: none !important;",
             "}",
-            "html.dmusic-has-left-panel ytmusic-nav-bar .left-content,",
-            "html.dmusic-has-left-panel ytmusic-nav-bar .left-content #guide-button,",
-            "html.dmusic-has-left-panel ytmusic-nav-bar .left-content tp-yt-paper-icon-button {",
+            "html.dmusic-has-left-panel ytmusic-nav-bar .left-content:not(ytmusic-search-box .left-content):not(ytmusic-search-suggestion .left-content),",
+            "html.dmusic-has-left-panel ytmusic-nav-bar .left-content:not(ytmusic-search-box .left-content):not(ytmusic-search-suggestion .left-content) #guide-button,",
+            "html.dmusic-has-left-panel ytmusic-nav-bar .left-content:not(ytmusic-search-box .left-content):not(ytmusic-search-suggestion .left-content) tp-yt-paper-icon-button {",
             "  visibility: hidden !important;",
             "  opacity: 0 !important;",
             "  pointer-events: none !important;",
@@ -17298,7 +17454,9 @@
       if (classObserverInstalled || typeof MutationObserver === "undefined")
         return;
       classObserverInstalled = true;
+      /* DMUSIC_BG_CPU_V4_ROOT_OBS */
       const rootObs = new MutationObserver(() => {
+        if (document.hidden || window.__dmusicInTray) return;
         scheduleLayoutSync();
       });
       if (document.documentElement) {
@@ -17370,8 +17528,9 @@
         }, ms);
       });
 
+      /* DMUSIC_BG_CPU_V5_L17480 */
       setInterval(() => {
-        if (!document.hidden) {
+        if (!document.hidden && !window.__dmusicInTray) {
           renderLeftSidebar(false);
           checkHomeAlignDrift();
         }
@@ -17954,8 +18113,9 @@
     } else {
       schedule();
     }
+    /* DMUSIC_BG_CPU_V5_L18064 */
     setInterval(() => {
-      if (!document.hidden) enforceFlushLeft();
+      if (!document.hidden && !window.__dmusicInTray) enforceFlushLeft();
     }, 800);
   } catch (err) {
     console.error("[D-Music Home Flush Fix Error]", err);
@@ -17977,7 +18137,7 @@
       const st = document.createElement("style");
       st.id = "dmusic-hide-lib-btns-css";
       st.textContent = [
-        "html.dmusic-on-library ytmusic-nav-bar ytmusic-settings-button:not([id^='dmusic-']):not([id^='ytm-']),",
+        "html.dmusic-on-library:not(.dmusic-has-account-menu):not(.dmusic-has-avatar-proxy) ytmusic-nav-bar ytmusic-settings-button:not([id^='dmusic-']):not([id^='ytm-']),",
         "html.dmusic-on-library ytmusic-nav-bar ytmusic-history-button:not([id^='dmusic-']):not([id^='ytm-']),",
         "html.dmusic-on-library ytmusic-nav-bar a[href='/history']:not([id^='dmusic-']):not([id^='ytm-']),",
         "html.dmusic-on-library ytmusic-nav-bar a[href^='/history?']:not([id^='dmusic-']):not([id^='ytm-']),",
@@ -18139,8 +18299,9 @@
     } else {
       sync();
     }
+    /* DMUSIC_BG_CPU_V5_L18249 */
     setInterval(() => {
-      if (!document.hidden) sync();
+      if (!document.hidden && !window.__dmusicInTray) sync();
     }, 500);
   } catch (err) {
     console.warn("[D-Music Hide Library Buttons Error]", err);
@@ -20982,6 +21143,114 @@
         "tp-yt-iron-dropdown ytmusic-dropdown-item-renderer yt-formatted-string.description {",
         "  color: var(--dm-text-muted) !important;",
         "}",
+        "",
+        "/* DMUSIC_ACCOUNT_MENU_POLISH_V1 */",
+        "/* Account / Multi-page menu: satu card utuh tanpa border dobel & tanpa celah kanan */",
+        "html body ytmusic-popup-container tp-yt-iron-dropdown:has(ytmusic-multi-page-menu, ytmusic-multi-page-menu-renderer, ytd-multi-page-menu-renderer),",
+        "html body tp-yt-iron-dropdown:has(ytmusic-multi-page-menu, ytmusic-multi-page-menu-renderer, ytd-multi-page-menu-renderer) {",
+        "  background: transparent !important;",
+        "  backdrop-filter: none !important;",
+        "  -webkit-backdrop-filter: none !important;",
+        "  border: none !important;",
+        "  border-radius: 0 !important;",
+        "  box-shadow: none !important;",
+        "  padding: 0 !important;",
+        "  overflow: visible !important;",
+        "}",
+        "html body ytmusic-popup-container tp-yt-iron-dropdown:has(ytmusic-multi-page-menu, ytmusic-multi-page-menu-renderer, ytd-multi-page-menu-renderer) #contentWrapper,",
+        "html body tp-yt-iron-dropdown:has(ytmusic-multi-page-menu, ytmusic-multi-page-menu-renderer, ytd-multi-page-menu-renderer) #contentWrapper {",
+        "  background: var(--dm-surface-elevated) !important;",
+        "  border: 1px solid var(--dm-border-subtle) !important;",
+        "  border-radius: 14px !important;",
+        "  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55) !important;",
+        "  min-width: 0 !important;",
+        "  width: fit-content !important;",
+        "  max-width: min(320px, calc(100vw - 24px)) !important;",
+        "  margin: 0 !important;",
+        "  padding: 0 !important;",
+        "  overflow: hidden !important;",
+        "  box-sizing: border-box !important;",
+        "}",
+        "html[data-dmusic-theme='light'] body ytmusic-popup-container tp-yt-iron-dropdown:has(ytmusic-multi-page-menu, ytmusic-multi-page-menu-renderer, ytd-multi-page-menu-renderer) #contentWrapper,",
+        "body[data-dmusic-theme='light'] ytmusic-popup-container tp-yt-iron-dropdown:has(ytmusic-multi-page-menu, ytmusic-multi-page-menu-renderer, ytd-multi-page-menu-renderer) #contentWrapper {",
+        "  background: var(--dm-surface-elevated) !important;",
+        "  border-color: var(--dm-border-subtle) !important;",
+        "  box-shadow: 0 16px 36px rgba(31, 27, 24, 0.14) !important;",
+        "}",
+        "html body tp-yt-iron-dropdown ytmusic-multi-page-menu {",
+        "  display: block !important;",
+        "  width: auto !important;",
+        "  min-width: 0 !important;",
+        "  max-width: 100% !important;",
+        "  margin: 0 !important;",
+        "  padding: 0 !important;",
+        "  background: transparent !important;",
+        "  border: none !important;",
+        "  box-shadow: none !important;",
+        "}",
+        "html body tp-yt-iron-dropdown ytmusic-multi-page-menu-renderer,",
+        "html body tp-yt-iron-dropdown ytd-multi-page-menu-renderer {",
+        "  width: 300px !important;",
+        "  max-width: calc(100vw - 24px) !important;",
+        "  margin: 0 !important;",
+        "  padding: 0 !important;",
+        "  background: transparent !important;",
+        "  border: none !important;",
+        "  box-shadow: none !important;",
+        "  box-sizing: border-box !important;",
+        "}",
+        "html body tp-yt-iron-dropdown ytmusic-multi-page-menu-renderer #header,",
+        "html body tp-yt-iron-dropdown ytmusic-multi-page-menu-renderer #container,",
+        "html body tp-yt-iron-dropdown ytmusic-multi-page-menu-renderer #sections,",
+        "html body tp-yt-iron-dropdown ytmusic-multi-page-menu-renderer #footer {",
+        "  width: 100% !important;",
+        "  margin: 0 !important;",
+        "  background: transparent !important;",
+        "  box-sizing: border-box !important;",
+        "}",
+        "html body tp-yt-iron-dropdown ytmusic-multi-page-menu-renderer #container {",
+        "  max-height: calc(100vh - 165px) !important;",
+        "  overflow-x: hidden !important;",
+        "  overflow-y: auto !important;",
+        "}",
+        "html body tp-yt-iron-dropdown ytd-active-account-header-renderer,",
+        "html body tp-yt-iron-dropdown ytd-simple-menu-header-renderer,",
+        "html body tp-yt-iron-dropdown ytd-account-item-section-header-renderer {",
+        "  width: 100% !important;",
+        "  box-sizing: border-box !important;",
+        "  margin: 0 !important;",
+        "  padding: 14px 16px !important;",
+        "  background: transparent !important;",
+        "  border-bottom: 1px solid var(--dm-border-subtle) !important;",
+        "}",
+        "html body tp-yt-iron-dropdown yt-multi-page-menu-section-renderer,",
+        "html body tp-yt-iron-dropdown ytd-account-section-list-renderer,",
+        "html body tp-yt-iron-dropdown ytd-account-item-section-renderer {",
+        "  width: 100% !important;",
+        "  box-sizing: border-box !important;",
+        "  margin: 0 !important;",
+        "  padding: 6px 0 !important;",
+        "  background: transparent !important;",
+        "  border-top: 1px solid var(--dm-border-subtle) !important;",
+        "  border-bottom: none !important;",
+        "}",
+        "html body tp-yt-iron-dropdown yt-multi-page-menu-section-renderer:first-child {",
+        "  border-top: none !important;",
+        "}",
+        "html body tp-yt-iron-dropdown ytmusic-multi-page-menu-renderer ytd-compact-link-renderer,",
+        "html body tp-yt-iron-dropdown ytmusic-multi-page-menu-renderer ytd-toggle-theme-compact-link-renderer,",
+        "html body tp-yt-iron-dropdown ytd-multi-page-menu-renderer ytd-compact-link-renderer,",
+        "html body tp-yt-iron-dropdown ytd-multi-page-menu-renderer ytd-toggle-theme-compact-link-renderer {",
+        "  display: block !important;",
+        "  width: auto !important;",
+        "  margin: 1px 8px !important;",
+        "  border-radius: 8px !important;",
+        "  overflow: hidden !important;",
+        "}",
+        "html body tp-yt-iron-dropdown ytmusic-multi-page-menu-renderer ytd-compact-link-renderer a#endpoint,",
+        "html body tp-yt-iron-dropdown ytmusic-multi-page-menu-renderer ytd-compact-link-renderer tp-yt-paper-item {",
+        "  border-radius: 8px !important;",
+        "}",
         "ytmusic-dialog input:not([type='checkbox']):not([type='radio']),",
         "ytmusic-dialog textarea,",
         "tp-yt-paper-dialog input:not([type='checkbox']):not([type='radio']),",
@@ -22781,7 +23050,8 @@
     } else {
       syncAll();
     }
-    setInterval(syncAll, 450);
+    /* DMUSIC_BG_CPU_V4_SYNCALL_450 */
+    setInterval(() => { if (document.hidden || window.__dmusicInTray) return; syncAll(); }, 450);
   } catch (err) {
     console.warn("[D-Music Player Bar Polish Error]", err);
   }
@@ -22797,7 +23067,7 @@
     if (window.__dmusicAboutCleanupInstalled) return;
     window.__dmusicAboutCleanupInstalled = true;
 
-    const APP_VERSION = "2.0.1";
+    const APP_VERSION = "2.1.0";
     const RELEASES_URL = "https://github.com/DffSM/d-music/releases";
     const REPO_URL = "https://github.com/DffSM/d-music";
     const DONATE_URL = "https://github.com/sponsors/DffSM";
@@ -23077,6 +23347,65 @@
       infoCard.appendChild(badge);
       infoCard.appendChild(desc);
 
+      /* DMUSIC_UPDATER_UI_V1 */
+      if (!document.getElementById("dm-updater-style")) {
+        const uStyle = document.createElement("style");
+        uStyle.id = "dm-updater-style";
+        uStyle.textContent = [
+          "#ytm-studio-trigger { position: relative !important; overflow: visible !important; }",
+          "#ytm-studio-trigger .dm-about-update-dot { position: absolute; top: 2px; right: 2px; bottom: auto; width: 6.5px; height: 6.5px; border-radius: 50%; background: #facc15; box-shadow: 0 0 0 1.5px rgba(20, 20, 24, 0.95); pointer-events: none; opacity: 0; transform: scale(0.5); transition: opacity 160ms ease, transform 160ms ease; }",
+          "#ytm-studio-trigger[data-dm-has-update='1'] .dm-about-update-dot { opacity: 1; transform: scale(1); }",
+          ".dm-about-notes { display: none; margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; max-height: 120px; overflow-y: auto; background: color-mix(in srgb, currentColor 7%, transparent); border: 1px solid color-mix(in srgb, currentColor 12%, transparent); opacity: 0.9; }",
+          ".dm-about-progress-wrap { display: none; margin-top: 8px; }",
+          ".dm-about-progress-track { width: 100%; height: 6px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, currentColor 14%, transparent); }",
+          ".dm-about-progress-bar { width: 0%; height: 100%; border-radius: 999px; background: #facc15; transition: width 120ms linear; }",
+          ".dm-about-progress-label { margin-top: 5px; font-size: 11px; opacity: 0.78; }",
+          ".dm-about-btn-row { display: flex; gap: 8px; margin-top: 8px; }",
+          ".dm-about-btn-row .dm-about-btn { flex: 1; margin-top: 0 !important; }",
+        ].join("\n");
+        (document.head || document.documentElement).appendChild(uStyle);
+      }
+
+      const uState = window.__dmusicUpdaterState || (window.__dmusicUpdaterState = {
+        checking: false,
+        installing: false,
+        available: false,
+        version: null,
+        body: "",
+        status: "Version v" + APP_VERSION + " installed.",
+        progressPct: 0,
+        progressLabel: "",
+        showProgress: false,
+        showReleasesBtn: false,
+      });
+
+      const dmInvoke = (cmd, args) => {
+        const t = window.__TAURI__;
+        if (t && t.core && typeof t.core.invoke === "function") {
+          return t.core.invoke(cmd, args || {});
+        }
+        if (t && typeof t.invoke === "function") {
+          return t.invoke(cmd, args || {});
+        }
+        return Promise.reject(new Error("Tauri IPC unavailable"));
+      };
+
+      const dmFmtMB = (b) => (b / 1048576).toFixed(1) + " MB";
+
+      window.__dmusicSyncUpdateDot = () => {
+        const trig = document.getElementById("ytm-studio-trigger");
+        if (!trig) return false;
+        let dot = trig.querySelector(".dm-about-update-dot");
+        if (!dot) {
+          dot = document.createElement("span");
+          dot.className = "dm-about-update-dot";
+          dot.setAttribute("aria-hidden", "true");
+          trig.appendChild(dot);
+        }
+        trig.setAttribute("data-dm-has-update", uState.available ? "1" : "0");
+        return true;
+      };
+
       const updateCard = document.createElement("div");
       updateCard.className = "dm-about-card";
       const uTitle = document.createElement("div");
@@ -23085,36 +23414,162 @@
       uTitle.textContent = "Updates";
       const uStatus = document.createElement("div");
       uStatus.className = "dm-about-sub";
-      uStatus.textContent = "Check GitHub Releases for the latest version.";
+      const uNotes = document.createElement("div");
+      uNotes.className = "dm-about-notes";
+      const uProgWrap = document.createElement("div");
+      uProgWrap.className = "dm-about-progress-wrap";
+      const uProgTrack = document.createElement("div");
+      uProgTrack.className = "dm-about-progress-track";
+      const uProgBar = document.createElement("div");
+      uProgBar.className = "dm-about-progress-bar";
+      const uProgLabel = document.createElement("div");
+      uProgLabel.className = "dm-about-progress-label";
+      uProgTrack.appendChild(uProgBar);
+      uProgWrap.appendChild(uProgTrack);
+      uProgWrap.appendChild(uProgLabel);
+      const uBtnRow = document.createElement("div");
+      uBtnRow.className = "dm-about-btn-row";
       const uBtn = document.createElement("button");
       uBtn.type = "button";
       uBtn.className = "dm-about-btn dm-about-btn-accent";
-      uBtn.textContent = "Check for Updates";
-      uBtn.onclick = async () => {
-        uStatus.textContent = "Checking for updates...";
-        try {
-          const res = await fetch(
-            "https://api.github.com/repos/DffSM/d-music/releases/latest",
-          );
-          if (res.ok) {
-            const data = await res.json();
-            const latest = String(data.tag_name || "").replace(/^v/i, "");
-            if (latest && latest !== APP_VERSION) {
-              uStatus.textContent = "New version available: v" + latest;
-              openExternal(data.html_url || RELEASES_URL);
-              return;
-            }
-            uStatus.textContent =
-              "You are on the latest version (v" + APP_VERSION + ").";
-            return;
-          }
-        } catch (_) {}
-        uStatus.textContent = "Opening GitHub Releases...";
-        openExternal(RELEASES_URL);
+      const uRelBtn = document.createElement("button");
+      uRelBtn.type = "button";
+      uRelBtn.className = "dm-about-btn";
+      uRelBtn.textContent = "Releases";
+      uRelBtn.onclick = () => openExternal(RELEASES_URL);
+      uBtnRow.appendChild(uBtn);
+      uBtnRow.appendChild(uRelBtn);
+
+      const renderUpdateUI = () => {
+        uStatus.textContent = uState.status;
+        const showNotes = Boolean(uState.available && uState.body && uState.body.trim());
+        uNotes.style.display = showNotes ? "block" : "none";
+        uNotes.textContent = showNotes ? uState.body.trim() : "";
+        uProgWrap.style.display = uState.showProgress ? "block" : "none";
+        uProgBar.style.width = Math.max(0, Math.min(100, uState.progressPct || 0)) + "%";
+        uProgLabel.textContent = uState.progressLabel || "";
+        uRelBtn.style.display = uState.showReleasesBtn ? "" : "none";
+        uBtn.disabled = uState.checking || uState.installing;
+        if (uState.installing) {
+          uBtn.textContent = "Updating...";
+        } else if (uState.checking) {
+          uBtn.textContent = "Checking...";
+        } else if (uState.available && uState.version) {
+          uBtn.textContent = "Download & Install v" + uState.version;
+        } else {
+          uBtn.textContent = "Check for Updates";
+        }
+        window.__dmusicSyncUpdateDot();
       };
+      window.__dmusicRefreshUpdateUI = renderUpdateUI;
+
+      window.__dmusicOnUpdateProgress = (downloaded, total, stage) => {
+        uState.showProgress = true;
+        if (stage === "installing") {
+          uState.progressPct = 100;
+          uState.status = "Installing update...";
+          uState.progressLabel = "Verifying signature & launching installer...";
+        } else if (stage === "restarting") {
+          uState.progressPct = 100;
+          uState.status = "Restarting D-Music...";
+          uState.progressLabel = "Almost done.";
+        } else if (total > 0) {
+          const pct = Math.min(100, Math.round((downloaded / total) * 100));
+          uState.progressPct = pct;
+          uState.status = "Downloading v" + (uState.version || "") + "...";
+          uState.progressLabel = pct + "% (" + dmFmtMB(downloaded) + " / " + dmFmtMB(total) + ")";
+        } else {
+          uState.progressPct = 20;
+          uState.status = "Downloading v" + (uState.version || "") + "...";
+          uState.progressLabel = dmFmtMB(downloaded) + " downloaded";
+        }
+        renderUpdateUI();
+      };
+
+      const runUpdateCheck = async (silent) => {
+        if (uState.checking || uState.installing) return;
+        uState.checking = true;
+        if (!silent) {
+          uState.showReleasesBtn = false;
+          uState.showProgress = false;
+          uState.status = "Checking for updates...";
+          renderUpdateUI();
+        }
+        try {
+          const res = await dmInvoke("ytm_check_update");
+          if (res && res.available && res.version) {
+            uState.available = true;
+            uState.version = String(res.version).replace(/^v/i, "");
+            uState.body = res.body || "";
+            uState.showReleasesBtn = false;
+            uState.status = "New version available: v" + uState.version;
+          } else {
+            uState.available = false;
+            uState.version = null;
+            uState.body = "";
+            uState.showReleasesBtn = false;
+            uState.status = "You are on the latest version (v" + APP_VERSION + ").";
+          }
+        } catch (err) {
+          if (!silent) {
+            uState.showReleasesBtn = true;
+            const msg = err ? String(err) : "";
+            uState.status = /404|not found/i.test(msg)
+              ? "Updater feed (latest.json) not published yet."
+              : "Could not check for updates.";
+          }
+        } finally {
+          uState.checking = false;
+          renderUpdateUI();
+        }
+      };
+
+      const runUpdateInstall = async () => {
+        if (uState.installing || !uState.available) return;
+        uState.installing = true;
+        uState.showReleasesBtn = false;
+        uState.showProgress = true;
+        uState.progressPct = 0;
+        uState.status = "Preparing download...";
+        uState.progressLabel = "Connecting to GitHub Releases...";
+        renderUpdateUI();
+        try {
+          await dmInvoke("ytm_install_update");
+        } catch (_) {
+          uState.installing = false;
+          uState.showProgress = false;
+          uState.showReleasesBtn = true;
+          uState.status = "Update failed. You can retry or download manually.";
+          renderUpdateUI();
+        }
+      };
+
+      uBtn.onclick = () => {
+        if (uState.available) {
+          runUpdateInstall();
+        } else {
+          runUpdateCheck(false);
+        }
+      };
+
       updateCard.appendChild(uTitle);
       updateCard.appendChild(uStatus);
-      updateCard.appendChild(uBtn);
+      updateCard.appendChild(uNotes);
+      updateCard.appendChild(uProgWrap);
+      updateCard.appendChild(uBtnRow);
+      renderUpdateUI();
+
+      if (!window.__dmusicAutoUpdateBooted) {
+        window.__dmusicAutoUpdateBooted = true;
+        setTimeout(() => {
+          runUpdateCheck(true);
+          let tries = 0;
+          const t = setInterval(() => {
+            tries++;
+            if (window.__dmusicSyncUpdateDot() || tries >= 20) clearInterval(t);
+          }, 500);
+        }, 4500);
+      }
 
       const supportCard = document.createElement("div");
       supportCard.className = "dm-about-card";
@@ -23215,6 +23670,8 @@
       void drawer.offsetWidth;
     }
     drawer.dataset.dmAboutOpen = open ? "1" : "0";
+    if (typeof window.__dmusicSyncUpdateDot === "function") window.__dmusicSyncUpdateDot();
+    if (open && typeof window.__dmusicRefreshUpdateUI === "function") window.__dmusicRefreshUpdateUI();
     if (trigger) {
       trigger.setAttribute("data-dm-about-open", open ? "1" : "0");
       trigger.setAttribute("aria-expanded", open ? "true" : "false");
@@ -23352,7 +23809,8 @@
   } else {
     sync();
   }
-  setInterval(sync, 900);
+  /* DMUSIC_BG_CPU_V4_SYNC_900 */
+  setInterval(() => { if (document.hidden || window.__dmusicInTray) return; sync(); }, 900);
   } catch (err) {
     console.warn("[D-Music About & Cleanup Error]", err);
   }
@@ -23482,7 +23940,8 @@
     } else {
       sync();
     }
-    setInterval(sync, 600);
+    /* DMUSIC_BG_CPU_V4_SYNC_600 */
+    setInterval(() => { if (document.hidden || window.__dmusicInTray) return; sync(); }, 600);
   } catch (err) {
     console.warn("[D-Music Topbar & Modal Fix Error]", err);
   }
@@ -23562,7 +24021,7 @@
           "  left: -9999px !important;",
           "}",
           /* Hilangkan tombol titik tiga / settings bawaan di top bar YTM pada SEMUA halaman */
-          "ytmusic-nav-bar ytmusic-settings-button:not([id^='dmusic-']):not([id^='ytm-']),",
+          "html:not(.dmusic-has-account-menu):not(.dmusic-has-avatar-proxy) ytmusic-nav-bar ytmusic-settings-button:not([id^='dmusic-']):not([id^='ytm-']),",
           "ytmusic-nav-bar a[href='/settings']:not([id^='dmusic-']):not([id^='ytm-']),",
           "ytmusic-nav-bar a[href^='/settings?']:not([id^='dmusic-']):not([id^='ytm-']),",
           "ytmusic-nav-bar [data-dm-hide-topbar-dots='1'] {",
@@ -23621,7 +24080,9 @@
           } catch (_) {}
         }
         observedLyricBtn = btn;
+        /* DMUSIC_BG_CPU_V4_LYRIC_OBS */
         lyricObs = new MutationObserver(() => {
+          if (document.hidden || window.__dmusicInTray) return;
           if (!hidingLyricBtn) forceHideFullscreenLyricsBtn();
         });
         lyricObs.observe(btn, {
@@ -23809,6 +24270,13 @@
             "[id^='dmusic-'], [id^='ytm-'], [id^='dm-'], [class*='dmusic-'], [class*='played-history']",
           )
         ) {
+          if (
+            wrap.tagName === "YTMUSIC-SETTINGS-BUTTON" &&
+            !nav.querySelector(".sign-in-link")
+          ) {
+            wrap.removeAttribute("data-dm-hide-topbar-dots");
+            continue;
+          }
           wrap.setAttribute("data-dm-hide-topbar-dots", "1");
         }
       }
@@ -23846,7 +24314,8 @@
     } else {
       sync();
     }
-    setInterval(sync, 450);
+    /* DMUSIC_BG_CPU_V4_SYNC_450 */
+    setInterval(() => { if (document.hidden || window.__dmusicInTray) return; sync(); }, 450);
   } catch (err) {
     console.warn("[D-Music Final IDs Fix Error]", err);
   }
@@ -24161,7 +24630,9 @@
             } catch (_) {}
           }
           observedBtn = btn;
+          /* DMUSIC_BG_CPU_V4_TOGGLE_OBS */
           toggleObs = new MutationObserver(() => {
+            if (document.hidden || window.__dmusicInTray) return;
             if (!syncing) syncButton();
           });
           toggleObs.observe(btn, {
@@ -24209,7 +24680,8 @@
     } else {
       sync();
     }
-    setInterval(sync, 700);
+    /* DMUSIC_BG_CPU_V4_SYNC_700 */
+    setInterval(() => { if (document.hidden || window.__dmusicInTray) return; sync(); }, 700);
   } catch (err) {
     console.warn("[D-Music Theme Toggle Error]", err);
   }
@@ -24238,7 +24710,8 @@
         pb.classList.remove("dmusic-pb-ready");
       }
     }
-    setInterval(checkPbReady, 120);
+    /* DMUSIC_BG_CPU_V5_L24472 */
+    setInterval(() => { if (document.hidden || window.__dmusicInTray) return; checkPbReady(); }, 120);
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", checkPbReady, { once: true });
     } else {

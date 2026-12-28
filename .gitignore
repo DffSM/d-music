@@ -11,3 +11,9 @@ keystore.properties
 src-tauri/gen/android/.gradle/
 src-tauri/gen/android/app/build/
 src-tauri/gen/android/app/src/main/jniLibs/
+
+# Updater & local release artifacts
+*.key
+*.sig
+latest.json
+patch-*.js

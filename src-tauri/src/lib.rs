@@ -1,6 +1,10 @@
 mod discord_rpc;
 #[cfg(target_os = "windows")]
 mod taskbar_controls;
+#[cfg(target_os = "windows")]
+mod tray_memory;
+#[cfg(target_os = "windows")]
+mod updater;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -660,7 +664,7 @@ fn build_init_script(app: &AppHandle) -> String {
 }
 
 #[cfg(desktop)]
-const DESKTOP_BROWSER_ARGS: &str = "--js-flags=--max-old-space-size=256 --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --metrics-recording-only --no-first-run";
+const DESKTOP_BROWSER_ARGS: &str = "--js-flags=--max-old-space-size=128 --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --metrics-recording-only --no-first-run";
 
 #[tauri::command]
 async fn open_auth_popup(
@@ -844,10 +848,16 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(discord_rpc::DiscordRpcState::default());
 
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+
     #[cfg(target_os = "windows")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         taskbar_controls::ytm_force_exit,
         taskbar_controls::ytm_set_thumb_playing,
+        tray_memory::ytm_set_tray_memory,
+        updater::ytm_check_update,
+        updater::ytm_install_update,
         get_state,
         open_auth_popup,
         focus_auth_popup,
@@ -988,23 +998,61 @@ pub fn run() {
 
         #[cfg(desktop)]
         {
-            let show_i = MenuItem::with_id(app, "show", "Open D-Music", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+            /* DMUSIC_TRAY_V1 */
+            let show_i = MenuItem::with_id(app, "show", "Show / Hide D-Music", true, None::<&str>)?;
+            let play_i = MenuItem::with_id(app, "play_pause", "Play / Pause", true, None::<&str>)?;
+            let prev_i = MenuItem::with_id(app, "prev", "Previous Track", true, None::<&str>)?;
+            let next_i = MenuItem::with_id(app, "next", "Next Track", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit D-Music", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &play_i, &prev_i, &next_i, &quit_i])?;
 
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("D-Music")
                 .menu(&menu)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| {
+                    if event.id.as_ref() == "quit" {
+                        app.exit(0);
+                        return;
+                    }
+                    if let Some(w) = app.get_webview_window("main") {
+                        match event.id.as_ref() {
+                            "show" => {
+                                let visible = w.is_visible().unwrap_or(false);
+                                let minimized = w.is_minimized().unwrap_or(false);
+                                if visible && !minimized {
+                                    let _ = w.eval("window.__dmusicSetTrayMode && window.__dmusicSetTrayMode(true);");
+                                    let _ = w.hide();
+                                    #[cfg(target_os = "windows")]
+                                    tray_memory::set_tray_memory_mode(app, true, None);
+                                } else {
+                                    #[cfg(target_os = "windows")]
+                                    tray_memory::set_tray_memory_mode(app, false, None);
+                                    let _ = w.unminimize();
+                                    let _ = w.show();
+                                    let _ = w.set_focus();
+                                    let _ = w.eval("window.__dmusicSetTrayMode && window.__dmusicSetTrayMode(false);");
+                                }
+                            }
+                            "play_pause" => {
+                                #[cfg(target_os = "windows")]
+                                tray_memory::prepare_for_media_action(app);
+                                let _ = w.eval("(function(){var b=document.querySelector('ytmusic-player-bar #play-pause-button, ytmusic-player-bar .play-pause-button');if(b)b.click();})();");
+                            }
+                            "prev" => {
+                                #[cfg(target_os = "windows")]
+                                tray_memory::prepare_for_media_action(app);
+                                let _ = w.eval("(function(){var b=document.querySelector('ytmusic-player-bar .previous-button');if(b)b.click();})();");
+                            }
+                            "next" => {
+                                #[cfg(target_os = "windows")]
+                                tray_memory::prepare_for_media_action(app);
+                                let _ = w.eval("(function(){var b=document.querySelector('ytmusic-player-bar .next-button');if(b)b.click();})();");
+                            }
+                            _ => {}
                         }
                     }
-                    "quit" => app.exit(0),
-                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -1014,8 +1062,12 @@ pub fn run() {
                     } = event
                     {
                         if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            #[cfg(target_os = "windows")]
+                            tray_memory::set_tray_memory_mode(tray.app_handle(), false, None);
+                            let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
+                            let _ = w.eval("window.__dmusicSetTrayMode && window.__dmusicSetTrayMode(false);");
                         }
                     }
                 })
@@ -1030,6 +1082,12 @@ pub fn run() {
 
     #[cfg(desktop)]
     let builder = builder.on_window_event(|window, event| {
+        if let WindowEvent::Focused(true) = event {
+            if window.label() == "main" {
+                #[cfg(target_os = "windows")]
+                tray_memory::handle_window_focused(window.app_handle());
+            }
+        }
         if let WindowEvent::CloseRequested { .. } = event {
             if window.label() == "main" {
                 std::process::exit(0);

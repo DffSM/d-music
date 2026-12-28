@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "D-Music",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "identifier": "com.dsm.dmusic",
   "build": {
     "frontendDist": "../dist-dummy"
@@ -28,6 +28,18 @@
       "nsis": {
         "installerIcon": "icons/icon.ico",
         "displayLanguageSelector": false
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY4RTMxN0FGRjZBREFDMzkKUldRNXJLMzJyeGZqK0E1aTFaUEQ3UlJha2RNblB5TDVoYzZHazV6V3d6WTA3bWlTdFAxQTQrZVEK",
+      "endpoints": [
+        "https://github.com/DffSM/d-music/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }
