@@ -11745,7 +11745,12 @@
             "ytmusic-detail-header-renderer,",
             "ytmusic-responsive-header-renderer,",
             "#header-background { background: transparent !important; background-image: none !important; }",
-            "ytmusic-fullbleed-thumbnail-renderer { opacity: 0 !important; pointer-events: none !important; }",
+            "ytmusic-browse-response:not(:has(ytmusic-immersive-header-renderer)) ytmusic-fullbleed-thumbnail-renderer { opacity: 0 !important; pointer-events: none !important; }",
+            "ytmusic-immersive-header-renderer ytmusic-fullbleed-thumbnail-renderer { opacity: 0.92 !important; pointer-events: none !important; -webkit-mask-image: linear-gradient(to bottom, #000 30%, rgba(0,0,0,0.45) 70%, transparent 100%) !important; mask-image: linear-gradient(to bottom, #000 30%, rgba(0,0,0,0.45) 70%, transparent 100%) !important; }",
+            "ytmusic-immersive-header-renderer ytmusic-fullbleed-thumbnail-renderer img { opacity: 1 !important; object-fit: cover !important; object-position: center 22% !important; }",
+            "ytmusic-immersive-header-renderer .gradient-container, ytmusic-immersive-header-renderer .background-gradient { background: linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--dm-bg) 55%, transparent) 62%, var(--dm-bg) 100%) !important; }",
+            "ytmusic-immersive-header-renderer .title, ytmusic-immersive-header-renderer .title yt-formatted-string { color: var(--dm-text) !important; }",
+            "ytmusic-immersive-header-renderer .description, ytmusic-immersive-header-renderer .monthly-listener-count, ytmusic-immersive-header-renderer .subscription-count { color: var(--dm-text-muted) !important; }",
 
             "button, [role='button'], ytmusic-responsive-list-item-renderer, ytmusic-chip-cloud-chip-renderer a { touch-action: manipulation; }",
 
@@ -11933,7 +11938,10 @@
             "ytmusic-nav-bar, #nav-bar-background { background: var(--dm-glass) !important; backdrop-filter: blur(12px) saturate(135%) !important; border-bottom: 1px solid var(--dm-border-subtle) !important; }",
             "ytmusic-nav-bar yt-icon, ytmusic-nav-bar tp-yt-paper-icon-button, ytmusic-nav-bar button:not(.dmusic-nav-history-btn) { color: var(--dm-text) !important; fill: currentColor !important; }",
             "ytmusic-search-box { --ytmusic-search-box-background: var(--dm-surface) !important; }",
+            "ytmusic-search-box .search-container { background: transparent !important; box-shadow: none !important; border-radius: 12px !important; }",
             "ytmusic-search-box .search-box { background: var(--dm-surface) !important; border: 1px solid var(--dm-border-subtle) !important; border-radius: 12px !important; box-shadow: none !important; transition: border-color 0.12s ease, box-shadow 0.12s ease !important; }",
+            "ytmusic-search-page { padding-top: 0 !important; }",
+            "ytmusic-search-page #tabs, ytmusic-tabbed-search-results-renderer > #tabs { display: none !important; height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; border: none !important; overflow: hidden !important; }",
             "ytmusic-search-box[has-focus] .search-box, ytmusic-search-box .search-box:focus-within { border-color: var(--dm-accent) !important; box-shadow: 0 0 0 3px var(--dm-accent-soft) !important; }",
             "ytmusic-search-box input { color: var(--dm-text) !important; }",
             "ytmusic-search-box input::placeholder { color: var(--dm-text-muted) !important; }",
@@ -11963,9 +11971,24 @@
             "ytmusic-responsive-list-item-renderer[play-button-state='playing'], ytmusic-responsive-list-item-renderer[play-button-state='paused'] { background: var(--dm-accent-soft) !important; }",
             "ytmusic-responsive-list-item-renderer[play-button-state='playing'] .title { color: var(--dm-accent) !important; }",
 
-            "yt-button-renderer button, button.yt-spec-button-shape-next { border-radius: 999px !important; border-color: var(--dm-border) !important; color: var(--dm-text) !important; transition: background-color 0.1s ease, border-color 0.1s ease, transform 0.08s ease !important; }",
-            "yt-button-renderer button:hover, button.yt-spec-button-shape-next:hover { background: var(--dm-accent-soft) !important; border-color: var(--dm-accent) !important; }",
+            "yt-button-renderer button:not(.yt-spec-button-shape-next--filled), button.yt-spec-button-shape-next:not(.yt-spec-button-shape-next--filled) { border-radius: 999px !important; border-color: var(--dm-border) !important; color: var(--dm-text) !important; transition: background-color 0.1s ease, border-color 0.1s ease, transform 0.08s ease !important; }",
+            "yt-button-renderer button:not(.yt-spec-button-shape-next--filled):hover, button.yt-spec-button-shape-next:not(.yt-spec-button-shape-next--filled):hover { background: var(--dm-accent-soft) !important; border-color: var(--dm-accent) !important; }",
             "yt-button-renderer button:active, button.yt-spec-button-shape-next:active { transform: scale(0.95) !important; }",
+            "yt-button-renderer button.yt-spec-button-shape-next--filled, button.yt-spec-button-shape-next.yt-spec-button-shape-next--filled { border-radius: 999px !important; background: var(--dm-accent) !important; border: 1px solid var(--dm-accent) !important; color: #ffffff !important; fill: #ffffff !important; transition: filter 0.12s ease, transform 0.08s ease !important; }",
+            "yt-button-renderer button.yt-spec-button-shape-next--filled:hover, button.yt-spec-button-shape-next.yt-spec-button-shape-next--filled:hover { background: var(--dm-accent) !important; border-color: var(--dm-accent) !important; filter: brightness(1.08) !important; color: #ffffff !important; }",
+            "yt-button-renderer button.yt-spec-button-shape-next--filled yt-icon, button.yt-spec-button-shape-next.yt-spec-button-shape-next--filled yt-icon, button.yt-spec-button-shape-next.yt-spec-button-shape-next--filled svg, button.yt-spec-button-shape-next.yt-spec-button-shape-next--filled span, button.yt-spec-button-shape-next.yt-spec-button-shape-next--filled div { color: #ffffff !important; fill: currentColor !important; }",
+            "ytmusic-card-shelf-renderer { background: transparent !important; background-image: none !important; border: none !important; box-shadow: none !important; }",
+            "ytmusic-card-shelf-renderer .card-container { background: var(--dm-surface) !important; background-image: none !important; border: 1px solid var(--dm-border-subtle) !important; border-radius: 16px !important; box-shadow: none !important; overflow: hidden !important; }",
+            "ytmusic-card-shelf-renderer .card-container::before, ytmusic-card-shelf-renderer .card-container::after, ytmusic-card-shelf-renderer .main-card-container::before, ytmusic-card-shelf-renderer .main-card-container::after, ytmusic-card-shelf-renderer .card-content-container::before, ytmusic-card-shelf-renderer .card-content-container::after { background: none !important; background-image: none !important; opacity: 0 !important; }",
+            "ytmusic-card-shelf-renderer .undercover, ytmusic-card-shelf-renderer .card-shelf-background, ytmusic-card-shelf-renderer .gradient-container, ytmusic-card-shelf-renderer .background-overlay, ytmusic-card-shelf-renderer .background-gradient, ytmusic-card-shelf-renderer #background-gradient, ytmusic-card-shelf-renderer .card-container > div[class*=\"background\"], ytmusic-card-shelf-renderer .card-container > div[class*=\"gradient\"], ytmusic-card-shelf-renderer .card-container > div[class*=\"overlay\"] { display: none !important; background: none !important; background-image: none !important; }",
+            "ytmusic-card-shelf-renderer .card-content-container, ytmusic-card-shelf-renderer .main-card-container, ytmusic-card-shelf-renderer .main-card-content-container, ytmusic-card-shelf-renderer .main-action-container, ytmusic-card-shelf-renderer .secondary-card-container, ytmusic-card-shelf-renderer .more-content-container, ytmusic-card-shelf-renderer .contents-container, ytmusic-card-shelf-renderer ytmusic-card-shelf-header-basic-renderer { background: transparent !important; background-image: none !important; border: none !important; border-radius: 0 !important; box-shadow: none !important; }",
+            "ytmusic-card-shelf-renderer .main-card-container ytmusic-thumbnail-renderer, ytmusic-card-shelf-renderer .main-card-container ytmusic-thumbnail-renderer yt-img-shadow, ytmusic-card-shelf-renderer .main-card-container ytmusic-thumbnail-renderer img { border-radius: 12px !important; overflow: hidden !important; }",
+            "ytmusic-card-shelf-renderer ytmusic-responsive-list-item-renderer ytmusic-thumbnail-renderer, ytmusic-card-shelf-renderer ytmusic-responsive-list-item-renderer ytmusic-thumbnail-renderer yt-img-shadow, ytmusic-card-shelf-renderer ytmusic-responsive-list-item-renderer ytmusic-thumbnail-renderer img { border-radius: 8px !important; overflow: hidden !important; }",
+            "ytmusic-card-shelf-renderer .title, ytmusic-card-shelf-renderer .title a, ytmusic-card-shelf-renderer .title yt-formatted-string { color: var(--dm-text) !important; }",
+            "ytmusic-card-shelf-renderer .subtitle, ytmusic-card-shelf-renderer .subtitle a, ytmusic-card-shelf-renderer .subtitle yt-formatted-string, ytmusic-card-shelf-renderer .strapline, ytmusic-card-shelf-renderer .subheader, ytmusic-card-shelf-renderer .secondary-flex-columns { color: var(--dm-text-muted) !important; }",
+            "ytmusic-card-shelf-renderer button.yt-spec-button-shape-next--outline, ytmusic-card-shelf-renderer button.yt-spec-button-shape-next--tonal, ytmusic-card-shelf-renderer ytmusic-toggle-button-renderer button { background: var(--dm-surface-hover) !important; border: 1px solid var(--dm-border) !important; color: var(--dm-text) !important; }",
+            "ytmusic-card-shelf-renderer ytmusic-menu-renderer yt-icon, ytmusic-card-shelf-renderer ytmusic-menu-renderer button, ytmusic-card-shelf-renderer ytmusic-menu-renderer tp-yt-paper-icon-button { color: var(--dm-text-muted) !important; fill: currentColor !important; }",
+            "ytmusic-card-shelf-renderer ytmusic-menu-renderer button:hover, ytmusic-card-shelf-renderer ytmusic-menu-renderer tp-yt-paper-icon-button:hover { color: var(--dm-text) !important; }",
 
             "ytmusic-player-bar yt-icon, ytmusic-player-bar tp-yt-paper-icon-button, ytmusic-player-bar button { color: var(--dm-text) !important; fill: currentColor !important; }",
             "ytmusic-player-bar #play-pause-button { background: var(--dm-accent-soft) !important; border-radius: 50% !important; color: var(--dm-accent) !important; transition: background-color 0.1s ease, color 0.1s ease, transform 0.08s ease !important; }",
@@ -12100,7 +12123,8 @@
 
             "html.dmusic-mode-full body ytmusic-app-layout > #content, html.dmusic-mode-split body ytmusic-app-layout > #content { display: block !important; visibility: visible !important; opacity: 1 !important; width: auto !important; padding-bottom: 102px !important; }",
             "html.dmusic-mode-full body ytmusic-guide-renderer, html.dmusic-mode-full body #mini-guide, html.dmusic-mode-split body ytmusic-guide-renderer, html.dmusic-mode-split body #mini-guide { padding-bottom: 96px !important; }",
-            "html.dmusic-mode-full body ytmusic-browse-response, html.dmusic-mode-full body ytmusic-search-page, html.dmusic-mode-split body ytmusic-browse-response, html.dmusic-mode-split body ytmusic-search-page { display: block !important; visibility: visible !important; opacity: 1 !important; }",
+            "html.dmusic-mode-full body ytmusic-browse-response:not([hidden]), html.dmusic-mode-full body ytmusic-search-page:not([hidden]), html.dmusic-mode-split body ytmusic-browse-response:not([hidden]), html.dmusic-mode-split body ytmusic-search-page:not([hidden]) { display: block !important; visibility: visible !important; opacity: 1 !important; }",
+            "html.dmusic-mode-full body ytmusic-browse-response[hidden], html.dmusic-mode-full body ytmusic-search-page[hidden], html.dmusic-mode-split body ytmusic-browse-response[hidden], html.dmusic-mode-split body ytmusic-search-page[hidden] { display: none !important; }",
             "html.dmusic-mode-full body ytmusic-app #player-bar-background, html.dmusic-mode-split body ytmusic-app #player-bar-background { display: none !important; }",
 
             pbModeSel("dmusic-mode-full", "") +
@@ -15489,7 +15513,7 @@
             "}",
 
             /* Home: buka lebar penuh, rata kiri, ruang kanan cukup agar tombol '>' tidak terpotong scrollbar */
-            "html.dmusic-has-left-panel.dmusic-on-home ytmusic-browse-response {",
+            "html.dmusic-has-left-panel.dmusic-on-home ytmusic-browse-response:not([hidden]) {",
             "  display: block !important;",
             "  width: 100% !important;",
             "  max-width: none !important;",
@@ -23067,7 +23091,7 @@
     if (window.__dmusicAboutCleanupInstalled) return;
     window.__dmusicAboutCleanupInstalled = true;
 
-    const APP_VERSION = "2.1.0";
+    const APP_VERSION = "2.1.1";
     const RELEASES_URL = "https://github.com/DffSM/d-music/releases";
     const REPO_URL = "https://github.com/DffSM/d-music";
     const DONATE_URL = "https://github.com/sponsors/DffSM";
@@ -23360,7 +23384,7 @@
           ".dm-about-progress-track { width: 100%; height: 6px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, currentColor 14%, transparent); }",
           ".dm-about-progress-bar { width: 0%; height: 100%; border-radius: 999px; background: #facc15; transition: width 120ms linear; }",
           ".dm-about-progress-label { margin-top: 5px; font-size: 11px; opacity: 0.78; }",
-          ".dm-about-btn-row { display: flex; gap: 8px; margin-top: 8px; }",
+          ".dm-about-btn-row { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }",
           ".dm-about-btn-row .dm-about-btn { flex: 1; margin-top: 0 !important; }",
         ].join("\n");
         (document.head || document.documentElement).appendChild(uStyle);
@@ -23511,6 +23535,7 @@
             uState.status = "You are on the latest version (v" + APP_VERSION + ").";
           }
         } catch (err) {
+          console.warn("[d-music updater]", err);
           if (!silent) {
             uState.showReleasesBtn = true;
             const msg = err ? String(err) : "";
